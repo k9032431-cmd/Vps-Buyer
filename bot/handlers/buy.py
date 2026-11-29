@@ -1277,25 +1277,53 @@ async def send_safe(bot: Bot, chat_id: int, text: str, **kwargs) -> bool:
     return False
 
 
+def now_text() -> str:
+    """Purchase time in the owner's time zone (TIMEZONE, Ashgabat by default) — the server runs on UTC."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(config.timezone)
+    except Exception:
+        tz = timezone(timedelta(hours=5))
+    return datetime.now(tz).strftime("%d.%m.%Y %H:%M")
+
+
+def _gb(mb: int) -> str:
+    return f"{mb / 1024:g} ГБ" if mb else ""
+
+
 def server_card(ip: str, password: str | None, name: str = "", label: str = "", key_name: str = "",
-                provider: str = "") -> str:
-    """What a user needs to use a server — no tariff details (CPU, RAM…)."""
-    lines = []
-    if provider:
-        lines.append(f"☁️ Провайдер: <b>{hd.quote(PROVIDER_NAMES.get(provider, provider))}</b>")
+                provider: str = "", specs: dict | None = None) -> str:
+    """The server's card: what it is (in a frame) and how to log in (in a frame)."""
+    specs = specs or {}
+    title = " · ".join(x for x in (f"<b>{hd.quote(name)}</b>" if name else "",
+                                   hd.quote(PROVIDER_NAMES.get(provider, provider)) if provider else "",
+                                   hd.quote(specs.get("tariff", ""))) if x)
+    about = []
+    if specs.get("vcpus"):
+        about.append(f"🧠 vCPU: {specs['vcpus']}")
+    if specs.get("ram_mb"):
+        about.append(f"💾 RAM: {_gb(specs['ram_mb'])}")
+    if specs.get("disk_gb"):
+        about.append(f"🗄 Диск: {specs['disk_gb']} ГБ")
+    if specs.get("os"):
+        about.append(f"💿 ОС: {hd.quote(specs['os'])}")
+    if specs.get("port"):
+        about.append(f"📶 Канал: {hd.quote(specs['port'])}")
     if label:
-        lines.append(f"📍 Локация: {hd.quote(label)}")
-    lines.append(f"🌐 IP: <code>{ip}</code>")
-    lines.append("👤 Логин: <code>root</code>")
+        about.append(f"📍 Локация: {hd.quote(label)}")
+    login = [f"IP: <code>{ip}</code>", "Логин: <code>root</code>"]
     if password:
-        lines.append(f"🔑 Пароль: <code>{hd.quote(password)}</code>")
+        login.append(f"Пароль: <code>{hd.quote(password)}</code>")
     if key_name:
-        lines.append(f"🗝 Вход по SSH-ключу «{hd.quote(key_name)}»")
-    lines.append(f"💻 SSH: <code>ssh root@{ip}</code>")
-    lines.append(f"🗓 Куплен: {time.strftime('%d.%m.%Y %H:%M')}")
-    if name:
-        lines.append(f"🏷 Имя: <code>{hd.quote(name)}</code>")
-    return "\n".join(lines)
+        login.append(f"Вход по SSH-ключу «{hd.quote(key_name)}»")
+    login.append(f"SSH: <code>ssh root@{ip}</code>")
+    text = f"🖥 {title}\n" if title else ""
+    if about:
+        text += "<blockquote>" + "\n".join(about) + "</blockquote>\n"
+    text += "🔑 <b>Данные для подключения</b>\n<blockquote>" + "\n".join(login) + "</blockquote>\n"
+    text += f"🗓 Куплен: {now_text()}"
+    return text
 
 
 def error_text(raw: str, admin: bool) -> str:
@@ -1337,7 +1365,12 @@ async def go(cb: CallbackQuery, state: FSMContext, bot: Bot):
         if data["provider"] in SSH_KEY_PROVIDERS:
             job.bot_key = sshkey.bot_key()  # the bot's own key rides along so it can log in and check
     cancel_kb = kb([Btn(text="⛔ Остановить", callback_data="buy:cancel")])
-    start_job(uid, job, _run(bot, cb.message, uid, acc, job, cancel_kb, data.get("region_label", "")))
+    f = data["flavor"]
+    np = data.get("network_plan") or {}
+    specs = {"tariff": f.get("name", ""), "vcpus": f.get("vcpus"), "ram_mb": f.get("ram_mb"),
+             "disk_gb": f.get("disk_gb") or config.boot_volume_gb, "os": data["image"].get("name", ""),
+             "port": np.get("title", "")}
+    start_job(uid, job, _run(bot, cb.message, uid, acc, job, cancel_kb, data.get("region_label", ""), specs))
     await cb.answer()
     try:
         await cb.message.edit_text(_progress_text(job, label=data.get("region_label", "")), reply_markup=cancel_kb)
@@ -1345,7 +1378,8 @@ async def go(cb: CallbackQuery, state: FSMContext, bot: Bot):
         pass  # the purchase runs anyway; progress updates will retry
 
 
-async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJob, cancel_kb, label: str = ""):
+async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJob, cancel_kb, label: str = "",
+               specs: dict | None = None):
     last_edit = 0.0
     saved: set[str] = set()
     found_lock = asyncio.Lock()
@@ -1375,7 +1409,7 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
             head = "✅ <b>Рабочий сервер!</b>" if job.check_url else "🎉 <b>Нашёлся IP!</b>"
             await send_safe(bot, uid, f"{head}  ({len(job.kept)}/{job.count})\n\n"
                             + server_card(server.ipv4[0], server.admin_pass, server.name, label, job.ssh_key_name,
-                                          acc.provider)
+                                          acc.provider, specs)
                             + ("\n✅ Проверка пройдена" if job.check_url else "")
                             + ("\n\n⏱ Ключ начнёт работать примерно через минуту после запуска." if job.ssh_key
                                else "\n\n⏱ Пароль начнёт работать примерно через минуту после запуска."
@@ -1407,8 +1441,8 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
 
     # Final summary always repeats IP + password of every server.
     if job.kept:
-        cards = "\n\n".join(server_card(srv.ipv4[0], srv.admin_pass, srv.name, label, job.ssh_key_name, acc.provider)
-                              for srv in job.kept)
+        cards = "\n\n".join(server_card(srv.ipv4[0], srv.admin_pass, srv.name, label, job.ssh_key_name, acc.provider,
+                                          specs) for srv in job.kept)
         await send_safe(bot, uid, f"📦 <b>Итого куплено: {len(job.kept)}</b>\n\n{cards}\n\n"
                         "💡 Нажмите на IP или пароль, чтобы скопировать. Всё сохранено в «☁️ Мои серверы».")
     reason = ("⛔ остановлено вами" if job.cancelled else

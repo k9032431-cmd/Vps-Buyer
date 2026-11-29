@@ -17,12 +17,18 @@ def test_errors():
 
 
 def test_card():
-    from bot.handlers.buy import server_card
-    card = server_card("1.2.3.4", "pw", "vps-a1", "🇩🇪 Фалькенштайн · fsn1", provider="hetzner")
-    for part in ("Провайдер: <b>Hetzner</b>", "Локация: 🇩🇪 Фалькенштайн", "IP: <code>1.2.3.4</code>",
-                 "Логин: <code>root</code>", "Пароль: <code>pw</code>", "<code>ssh root@1.2.3.4</code>", "Куплен:"):
+    from bot.handlers.buy import now_text, server_card
+    specs = {"tariff": "cx23", "vcpus": 2, "ram_mb": 4096, "disk_gb": 40, "os": "Ubuntu 24.04", "port": ""}
+    card = server_card("1.2.3.4", "pw", "vps-a1", "🇩🇪 Фалькенштайн · fsn1", provider="hetzner", specs=specs)
+    print(card)
+    for part in ("🖥 <b>vps-a1</b> · Hetzner · cx23", "<blockquote>🧠 vCPU: 2\n💾 RAM: 4 ГБ\n🗄 Диск: 40 ГБ",
+                 "💿 ОС: Ubuntu 24.04", "📍 Локация: 🇩🇪 Фалькенштайн · fsn1</blockquote>",
+                 "🔑 <b>Данные для подключения</b>\n<blockquote>IP: <code>1.2.3.4</code>\nЛогин: <code>root</code>\n"
+                 "Пароль: <code>pw</code>\nSSH: <code>ssh root@1.2.3.4</code></blockquote>", "🗓 Куплен:"):
         assert part in card, part
-    assert not any(w in card for w in ("RAM", "CPU", "vCPU", "GB", "Тариф")), card
+    assert "Канал" not in card, "unknown port speed is not made up"
+    assert "📶 Канал: Unlimited 1 Gbps" in server_card("1.1.1.1", "p", specs={"port": "Unlimited 1 Gbps"})
+    assert len(now_text()) == 16
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ class Config:
     # Only these Telegram user IDs may use the bot (it spends real money).
     admin_ids: set[int] = field(default_factory=lambda: _ids(os.getenv("ADMIN_IDS", "")))
     # Telegram username people without access are sent to (no @).
+    timezone: str = os.getenv("TIMEZONE", "Asia/Ashgabat")  # for times shown in the chat
     admin_contact: str = os.getenv("ADMIN_CONTACT", "oldarsi").lstrip("@")
     db_path: str = os.getenv("DB_PATH", "data/bot.db")
     # Fernet key used to encrypt stored provider passwords.
