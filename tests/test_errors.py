@@ -19,15 +19,17 @@ def test_errors():
 def test_card():
     from bot.handlers.buy import now_text, server_card
     specs = {"tariff": "cx23", "vcpus": 2, "ram_mb": 4096, "disk_gb": 40, "os": "Ubuntu 24.04", "port": ""}
-    card = server_card("1.2.3.4", "pw", "vps-a1", "🇩🇪 Фалькенштайн · fsn1", provider="hetzner", specs=specs)
+    card = server_card("1.2.3.4", "pw", "vps-a1", "🇩🇪 Фалькенштайн · fsn1", provider="hetzner", specs=specs,
+                       head="✅ Рабочий сервер · 1/1")
     print(card)
-    for part in ("🖥 <b>vps-a1</b> · Hetzner · cx23", "<blockquote>🧠 vCPU: 2\n💾 RAM: 4 ГБ\n🗄 Диск: 40 ГБ",
-                 "💿 ОС: Ubuntu 24.04", "📍 Локация: 🇩🇪 Фалькенштайн · fsn1</blockquote>\n\n🔑 <b>Данные для подключения</b>",
-                 "🔑 <b>Данные для подключения</b>\n<blockquote>IP: <code>1.2.3.4</code>\nЛогин: <code>root</code>\n"
-                 "Пароль: <code>pw</code>\nSSH: <code>ssh root@1.2.3.4</code></blockquote>\n\n🗓 Куплен:"):
+    assert card.startswith("<blockquote><b>✅ Рабочий сервер · 1/1</b>\n<code>1.2.3.4</code></blockquote>\n┌ 🖥 <b>vps-a1</b>")
+    for part in ("├ ☁️ <b>Провайдер:</b> Hetzner", "├ 📍 <b>Локация:</b> 🇩🇪 Фалькенштайн · fsn1", "├ 📦 <b>Тариф:</b> cx23",
+                 "├ 🧠 <b>vCPU:</b> 2", "├ 💾 <b>RAM:</b> 4 ГБ", "├ 🗄 <b>Диск:</b> 40 ГБ", "├ 💿 <b>ОС:</b> Ubuntu 24.04\n│\n",
+                 "├ 🌐 <b>IP:</b> <code>1.2.3.4</code>", "├ 👤 <b>Логин:</b> <code>root</code>",
+                 "├ 🔑 <b>Пароль:</b> <code>pw</code>", "├ 💻 <b>SSH:</b> <code>ssh root@1.2.3.4</code>\n│\n└ 🗓 <b>Куплен:</b>"):
         assert part in card, part
     assert "Канал" not in card, "unknown port speed is not made up"
-    assert "📶 Канал: Unlimited 1 Gbps" in server_card("1.1.1.1", "p", specs={"port": "Unlimited 1 Gbps"})
+    assert "📶 <b>Канал:</b> Unlimited 1 Gbps" in server_card("1.1.1.1", "p", specs={"port": "Unlimited 1 Gbps"})
     assert len(now_text()) == 16
 
 

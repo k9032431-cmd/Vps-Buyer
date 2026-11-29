@@ -1293,39 +1293,39 @@ def _gb(mb: int) -> str:
 
 
 def server_card(ip: str, password: str | None, name: str = "", label: str = "", key_name: str = "",
-                provider: str = "", specs: dict | None = None) -> str:
-    """The server's card: what it is (in a frame) and how to log in (in a frame)."""
+                provider: str = "", specs: dict | None = None, head: str = "") -> str:
+    """One neat card: a framed header with the IP, then a tree — the server, then how to log in."""
     specs = specs or {}
-    title = " · ".join(x for x in (f"<b>{hd.quote(name)}</b>" if name else "",
-                                   hd.quote(PROVIDER_NAMES.get(provider, provider)) if provider else "",
-                                   hd.quote(specs.get("tariff", ""))) if x)
-    about = []
-    if specs.get("vcpus"):
-        about.append(f"🧠 vCPU: {specs['vcpus']}")
-    if specs.get("ram_mb"):
-        about.append(f"💾 RAM: {_gb(specs['ram_mb'])}")
-    if specs.get("disk_gb"):
-        about.append(f"🗄 Диск: {specs['disk_gb']} ГБ")
-    if specs.get("os"):
-        about.append(f"💿 ОС: {hd.quote(specs['os'])}")
-    if specs.get("port"):
-        about.append(f"📶 Канал: {hd.quote(specs['port'])}")
+    server = []
+    if provider:
+        server.append(("☁️", "Провайдер", hd.quote(PROVIDER_NAMES.get(provider, provider))))
     if label:
-        about.append(f"📍 Локация: {hd.quote(label)}")
-    login = [f"IP: <code>{ip}</code>", "Логин: <code>root</code>"]
+        server.append(("📍", "Локация", hd.quote(label)))
+    if specs.get("tariff"):
+        server.append(("📦", "Тариф", hd.quote(specs["tariff"])))
+    if specs.get("vcpus"):
+        server.append(("🧠", "vCPU", str(specs["vcpus"])))
+    if specs.get("ram_mb"):
+        server.append(("💾", "RAM", _gb(specs["ram_mb"])))
+    if specs.get("disk_gb"):
+        server.append(("🗄", "Диск", f"{specs['disk_gb']} ГБ"))
+    if specs.get("os"):
+        server.append(("💿", "ОС", hd.quote(specs["os"])))
+    if specs.get("port"):
+        server.append(("📶", "Канал", hd.quote(specs["port"])))
+    login = [("🌐", "IP", f"<code>{ip}</code>"), ("👤", "Логин", "<code>root</code>")]
     if password:
-        login.append(f"Пароль: <code>{hd.quote(password)}</code>")
+        login.append(("🔑", "Пароль", f"<code>{hd.quote(password)}</code>"))
     if key_name:
-        login.append(f"Вход по SSH-ключу «{hd.quote(key_name)}»")
-    login.append(f"SSH: <code>ssh root@{ip}</code>")
-    parts = []
-    if title or about:  # the server — then an empty line — how to log in
-        parts.append((f"🖥 {title}\n" if title else "")
-                     + ("<blockquote>" + "\n".join(about) + "</blockquote>" if about else ""))
-    parts.append("🔑 <b>Данные для подключения</b>\n<blockquote>" + "\n".join(login) + "</blockquote>")
-    parts.append(f"🗓 Куплен: {now_text()}")
-    text = "\n\n".join(p.rstrip("\n") for p in parts)
-    return text
+        login.append(("🗝", "Ключ", f"«{hd.quote(key_name)}»"))
+    login.append(("💻", "SSH", f"<code>ssh root@{ip}</code>"))
+    lines = [f"┌ 🖥 <b>{hd.quote(name)}</b>" if name else "┌ 🖥 <b>Сервер</b>", "│"]
+    for group in (server, login):
+        if group:
+            lines += [f"├ {icon} <b>{key}:</b> {value}" for icon, key, value in group] + ["│"]
+    lines.append(f"└ 🗓 <b>Куплен:</b> {now_text()}")
+    top = f"<blockquote><b>{head}</b>\n<code>{ip}</code></blockquote>\n" if head else ""
+    return top + "\n".join(lines)
 
 
 def error_text(raw: str, admin: bool) -> str:
@@ -1408,14 +1408,11 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
                 await save(server)
             except Exception:
                 log.exception("saving server %s failed", server.id)
-            head = "✅ <b>Рабочий сервер!</b>" if job.check_url else "🎉 <b>Нашёлся IP!</b>"
-            await send_safe(bot, uid, f"{head}  ({len(job.kept)}/{job.count})\n\n"
-                            + server_card(server.ipv4[0], server.admin_pass, server.name, label, job.ssh_key_name,
-                                          acc.provider, specs)
-                            + ("\n✅ Проверка пройдена" if job.check_url else "")
-                            + ("\n\n⏱ Ключ начнёт работать примерно через минуту после запуска." if job.ssh_key
-                               else "\n\n⏱ Пароль начнёт работать примерно через минуту после запуска."
-                               if acc.provider in ("hostvds", "digitalocean", "ovh") else ""))
+            head = ("✅ Рабочий сервер" if job.check_url else "🎉 Нашёлся IP") + f" · {len(job.kept)}/{job.count}"
+            await send_safe(bot, uid, server_card(server.ipv4[0], server.admin_pass, server.name, label,
+                                                  job.ssh_key_name, acc.provider, specs, head)
+                            + ("\n\n<i>⏱ Вход заработает примерно через минуту после запуска.</i>"
+                               if job.ssh_key or acc.provider in ("hostvds", "digitalocean", "ovh") else ""))
 
     job.on_found = found
     try:
@@ -1442,11 +1439,12 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
         pass
 
     # Final summary always repeats IP + password of every server.
-    if job.kept:
-        cards = "\n\n".join(server_card(srv.ipv4[0], srv.admin_pass, srv.name, label, job.ssh_key_name, acc.provider,
-                                          specs) for srv in job.kept)
-        await send_safe(bot, uid, f"📦 <b>Итого куплено: {len(job.kept)}</b>\n\n{cards}\n\n"
-                        "💡 Нажмите на IP или пароль, чтобы скопировать. Всё сохранено в «☁️ Мои серверы».")
+    if len(job.kept) > 1:  # one server: its card above says it all
+        rows = [f"├ <code>{srv.ipv4[0]}</code>" + (f" · <code>{hd.quote(srv.admin_pass)}</code>" if srv.admin_pass else "")
+                for srv in job.kept]
+        rows[-1] = "└" + rows[-1][1:]
+        await send_safe(bot, uid, f"<blockquote><b>📦 Итого куплено: {len(job.kept)}</b></blockquote>\n"
+                        + "\n".join(rows) + "\n\n<i>Всё сохранено в «☁️ Мои серверы».</i>")
     reason = ("⛔ остановлено вами" if job.cancelled else
               f"❗ {error_text(job.error, not job.hide_prefixes)}" if job.error else
               "🔁 достигнут лимит попыток" if len(job.kept) < job.count else None)
