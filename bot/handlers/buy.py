@@ -8,7 +8,7 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton as Btn, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton as Btn, Message
 from aiogram.utils.text_decorations import html_decoration as hd
 
 from .. import db, geo
@@ -273,7 +273,59 @@ def _admin_rows(data: dict, total: int) -> list[list[Btn]]:
         rows.append([Btn(text="🗑 Убрать подсети пользователей", callback_data="buy:ipunsave")])
     if any(p.get("failed") for p in data.get("pools") or []):
         rows.append([Btn(text="♻️ Сбросить отметки нерабочих блоков", callback_data="buy:ipreset")])
+    if data.get("pools") or data.get("custom"):
+        rows.append([Btn(text=f"📄 Все IP файлом{' · выбранные' if total else ''}", callback_data="buy:ipexport")])
     return rows
+
+
+EXPORT_MAX_IPS = 1_000_000
+
+
+def export_networks(pools: list[dict], chosen: list[str]) -> list:
+    """Whole subnets behind the chosen blocks: a known subnet (CIDR) where the provider told it, otherwise
+    the /24 block itself. Overlaps are merged."""
+    nets = []
+    for prefix in chosen:
+        if "/" in prefix:
+            nets.append(ipaddress.ip_network(prefix, strict=False))
+            continue
+        pool = next((p for p in pools if p["prefix"] == prefix), None)
+        subnets = [c for c in (pool or {}).get("cidrs", []) if "/" in c]
+        if subnets:
+            nets += [ipaddress.ip_network(c, strict=False) for c in subnets]
+            continue
+        parts = prefix.rstrip(".#").split(".")
+        nets.append(ipaddress.ip_network(".".join(parts + ["0"] * (4 - len(parts))) + f"/{8 * len(parts)}",
+                                         strict=False))
+    return list(ipaddress.collapse_addresses(n for n in nets if n.version == 4))
+
+
+@router.callback_query(F.data == "buy:ipexport")
+async def ip_export(cb: CallbackQuery, state: FSMContext, bot: Bot):
+    """Every IP address of the subnets (chosen ones, or all on the screen) as text files."""
+    if not is_admin(cb.from_user.id):
+        return await cb.answer("⛔ Только для админа", show_alert=True)
+    data = await state.get_data()
+    pools = data.get("pools") or []
+    chosen = [pools[i]["prefix"] for i in data.get("selected", [])] + data.get("custom", [])
+    chosen = chosen or [p["prefix"] for p in pools]
+    if not chosen:
+        return await cb.answer("Список подсетей пуст", show_alert=True)
+    nets = export_networks(pools, chosen)
+    total = sum(n.num_addresses - (2 if n.prefixlen < 31 else 0) for n in nets)
+    if total > EXPORT_MAX_IPS:
+        return await cb.answer(f"Слишком много адресов ({total:,}) — отметьте меньше подсетей".replace(",", " "),
+                               show_alert=True)
+    await cb.answer("📄 Готовлю файлы…")
+    name = f"{data['provider']}_{data['region']}".replace("/", "-")
+    subnets_txt = "\n".join(str(n) for n in nets) + "\n"
+    ips_txt = "\n".join(str(ip) for n in nets for ip in (n.hosts() if n.prefixlen < 31 else n)) + "\n"
+    label = data.get("region_label", data["region"])
+    await bot.send_document(cb.from_user.id, BufferedInputFile(subnets_txt.encode(), f"subnets_{name}.txt"),
+                            caption=f"🌐 Подсети · {hd.quote(PROVIDER_NAMES[data['provider']])} · {hd.quote(label)}\n"
+                                    f"Подсетей: <b>{len(nets)}</b>")
+    await bot.send_document(cb.from_user.id, BufferedInputFile(ips_txt.encode(), f"ips_{name}.txt"),
+                            caption=f"📄 Все IP этих подсетей: <b>{total:,}</b>".replace(",", " "))
 
 
 @router.callback_query(F.data == "buy:ipreset")

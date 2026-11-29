@@ -66,6 +66,7 @@ class HostVDSClient:
         self._catalog: list[dict] = []
         self._session: aiohttp.ClientSession | None = None
         self._sg: dict[str, str] = {}
+        self._no_subnet_ports = False  # policy: "create_port:fixed_ips:subnet_id is disallowed"
 
     async def __aenter__(self):
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
@@ -245,9 +246,17 @@ class HostVDSClient:
     async def create_port(self, region: str, network_id: str, subnet_id: str | None) -> tuple[str, str | None]:
         port: dict = {"network_id": network_id, "name": "ip-hunt",
                       "security_groups": [await self.security_group(region)]}
-        if subnet_id:
+        if subnet_id and not self._no_subnet_ports:
             port["fixed_ips"] = [{"subnet_id": subnet_id}]
-        data = (await self._request("POST", "network", region, "/ports", json={"port": port}))["port"]
+        try:
+            data = (await self._request("POST", "network", region, "/ports", json={"port": port}))["port"]
+        except HostVDSError as e:
+            if "fixed_ips" not in port or e.status != 403:
+                raise
+            # the cloud's policy forbids choosing the subnet of a port: any IP of the network then
+            self._no_subnet_ports = True
+            port.pop("fixed_ips")
+            data = (await self._request("POST", "network", region, "/ports", json={"port": port}))["port"]
         ip = next((f["ip_address"] for f in data.get("fixed_ips", []) if ":" not in f["ip_address"]), None)
         return data["id"], ip
 
