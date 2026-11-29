@@ -1293,8 +1293,8 @@ def _gb(mb: int) -> str:
 
 
 def server_card(ip: str, password: str | None, name: str = "", label: str = "", key_name: str = "",
-                provider: str = "", specs: dict | None = None, head: str = "") -> str:
-    """One neat card: a framed header with the IP, then a tree — the server, then how to log in."""
+                provider: str = "", specs: dict | None = None) -> str:
+    """One neat card: a tree — the server, then how to log in."""
     specs = specs or {}
     server = []
     if provider:
@@ -1324,8 +1324,7 @@ def server_card(ip: str, password: str | None, name: str = "", label: str = "", 
         if group:
             lines += [f"├ {icon} <b>{key}:</b> {value}" for icon, key, value in group] + ["│"]
     lines.append(f"└ 🗓 <b>Куплен:</b> {now_text()}")
-    top = f"<blockquote><b>{head}</b>\n<code>{ip}</code></blockquote>\n" if head else ""
-    return top + "\n".join(lines)
+    return "\n".join(lines)
 
 
 def error_text(raw: str, admin: bool) -> str:
@@ -1408,9 +1407,8 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
                 await save(server)
             except Exception:
                 log.exception("saving server %s failed", server.id)
-            head = ("✅ Рабочий сервер" if job.check_url else "🎉 Нашёлся IP") + f" · {len(job.kept)}/{job.count}"
             await send_safe(bot, uid, server_card(server.ipv4[0], server.admin_pass, server.name, label,
-                                                  job.ssh_key_name, acc.provider, specs, head)
+                                                  job.ssh_key_name, acc.provider, specs)
                             + ("\n\n<i>⏱ Вход заработает примерно через минуту после запуска.</i>"
                                if job.ssh_key or acc.provider in ("hostvds", "digitalocean", "ovh") else ""))
 

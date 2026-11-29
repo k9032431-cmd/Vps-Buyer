@@ -19,10 +19,9 @@ def test_errors():
 def test_card():
     from bot.handlers.buy import now_text, server_card
     specs = {"tariff": "cx23", "vcpus": 2, "ram_mb": 4096, "disk_gb": 40, "os": "Ubuntu 24.04", "port": ""}
-    card = server_card("1.2.3.4", "pw", "vps-a1", "🇩🇪 Фалькенштайн · fsn1", provider="hetzner", specs=specs,
-                       head="✅ Рабочий сервер · 1/1")
+    card = server_card("1.2.3.4", "pw", "vps-a1", "🇩🇪 Фалькенштайн · fsn1", provider="hetzner", specs=specs)
     print(card)
-    assert card.startswith("<blockquote><b>✅ Рабочий сервер · 1/1</b>\n<code>1.2.3.4</code></blockquote>\n┌ 🖥 <b>vps-a1</b>")
+    assert card.startswith("┌ 🖥 <b>vps-a1</b>\n│\n├ ☁️"), "no header above the tree"
     for part in ("├ ☁️ <b>Провайдер:</b> Hetzner", "├ 📍 <b>Локация:</b> 🇩🇪 Фалькенштайн · fsn1", "├ 📦 <b>Тариф:</b> cx23",
                  "├ 🧠 <b>vCPU:</b> 2", "├ 💾 <b>RAM:</b> 4 ГБ", "├ 🗄 <b>Диск:</b> 40 ГБ", "├ 💿 <b>ОС:</b> Ubuntu 24.04\n│\n",
                  "├ 🌐 <b>IP:</b> <code>1.2.3.4</code>", "├ 👤 <b>Логин:</b> <code>root</code>",
