@@ -74,6 +74,27 @@ def test_export():
     assert nets(pools, ["185.190.52", "185.190.53", "95.182.87"]) == ["95.182.87.0/24", "185.190.52.0/22"]
     assert nets([], ["142.93.96.0/20", "142.93.100.0/24"]) == ["142.93.96.0/20"]
     assert nets([], ["5.188"]) == ["5.188.0.0/16"]
+    # big lists: .txt up to the Telegram limit, one .zip above it, zip parts only when even that is too big
+    import io
+    import ipaddress
+    import zipfile
+    from bot.handlers import buy as b
+    big = [ipaddress.ip_network("10.0.0.0/12")]  # ~1M IPs
+    orig = b.TG_FILE_LIMIT
+    try:
+        b.TG_FILE_LIMIT = 10 * 1024 * 1024
+        files = b.export_files("x", big)
+        assert [f for f, _ in files] == ["ips_x.zip"]
+        inner = zipfile.ZipFile(io.BytesIO(files[0][1])).read("ips_x.txt").decode().split()
+        assert len(inner) == 2 ** 20 - 2 and inner[0] == "10.0.0.1"
+        b.TG_FILE_LIMIT = 200_000
+        parts = b.export_files("x", big)
+        assert len(parts) > 1 and all(len(blob) <= b.TG_FILE_LIMIT for _, blob in parts), [len(x) for _, x in parts]
+        joined = [ip for _, blob in parts for n in zipfile.ZipFile(io.BytesIO(blob)).namelist()
+                  for ip in zipfile.ZipFile(io.BytesIO(blob)).read(n).decode().split()]
+        assert joined == inner, "parts hold every IP once, in order"
+    finally:
+        b.TG_FILE_LIMIT = orig
     asyncio.run(port_policy())
     asyncio.run(handler())
 

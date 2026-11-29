@@ -278,7 +278,45 @@ def _admin_rows(data: dict, total: int) -> list[list[Btn]]:
     return rows
 
 
-EXPORT_MAX_IPS = 1_000_000
+EXPORT_MAX_IPS = 50_000_000      # a sanity cap only (a /6); real lists are far smaller
+TG_FILE_LIMIT = 45 * 1024 * 1024  # Telegram bots can send files up to 50 MB
+
+
+def export_files(name: str, nets: list) -> list[tuple[str, bytes]]:
+    """The IP list as one .txt, or one .zip when too big for Telegram, or zip parts if even that is too big."""
+    import io
+    import zipfile
+
+    def lines():
+        for n in nets:
+            for ip in (n.hosts() if n.prefixlen < 31 else n):
+                yield f"{ip}\n"
+    text = "".join(lines()).encode()
+    if len(text) <= TG_FILE_LIMIT:
+        return [(f"ips_{name}.txt", text)]
+
+    def zipped(fname: str, data: bytes) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            z.writestr(fname, data)
+        return buf.getvalue()
+    one = zipped(f"ips_{name}.txt", text)
+    if len(one) <= TG_FILE_LIMIT:
+        return [(f"ips_{name}.zip", one)]
+    chunk = max(1, len(text) * TG_FILE_LIMIT // len(one))  # raw bytes per part at this compression ratio
+    while True:
+        pieces, start = [], 0
+        while start < len(text):
+            end = min(len(text), start + chunk)
+            if end < len(text):
+                end = text.rfind(b"\n", start, end) + 1 or end  # whole lines only
+            pieces.append(text[start:end])
+            start = end
+        parts = [(f"ips_{name}_part{i}.zip", zipped(f"ips_{name}_part{i}.txt", piece))
+                 for i, piece in enumerate(pieces, 1)]
+        if all(len(blob) <= TG_FILE_LIMIT for _, blob in parts):
+            return parts
+        chunk = chunk * 9 // 10  # a part came out too big: a bit smaller
 
 
 def export_networks(pools: list[dict], chosen: list[str]) -> list:
@@ -319,13 +357,23 @@ async def ip_export(cb: CallbackQuery, state: FSMContext, bot: Bot):
     await cb.answer("📄 Готовлю файлы…")
     name = f"{data['provider']}_{data['region']}".replace("/", "-")
     subnets_txt = "\n".join(str(n) for n in nets) + "\n"
-    ips_txt = "\n".join(str(ip) for n in nets for ip in (n.hosts() if n.prefixlen < 31 else n)) + "\n"
     label = data.get("region_label", data["region"])
+    count = f"{total:,}".replace(",", " ")
+    wait = await bot.send_message(cb.from_user.id, f"⏳ Собираю {count} IP…") if total > 200_000 else None
+    files = await asyncio.to_thread(export_files, name, nets)  # big lists take a few seconds
     await bot.send_document(cb.from_user.id, BufferedInputFile(subnets_txt.encode(), f"subnets_{name}.txt"),
                             caption=f"🌐 Подсети · {hd.quote(PROVIDER_NAMES[data['provider']])} · {hd.quote(label)}\n"
                                     f"Подсетей: <b>{len(nets)}</b>")
-    await bot.send_document(cb.from_user.id, BufferedInputFile(ips_txt.encode(), f"ips_{name}.txt"),
-                            caption=f"📄 Все IP этих подсетей: <b>{total:,}</b>".replace(",", " "))
+    for i, (fname, blob) in enumerate(files, 1):
+        note = (" · в архиве .zip (слишком большой для Telegram как .txt)" if fname.endswith(".zip") else "")
+        part = f" · часть {i} из {len(files)}" if len(files) > 1 else ""
+        await bot.send_document(cb.from_user.id, BufferedInputFile(blob, fname),
+                                caption=f"📄 Все IP этих подсетей: <b>{count}</b>{part}{note}")
+    if wait:
+        try:
+            await wait.delete()
+        except Exception:
+            pass
 
 
 @router.callback_query(F.data == "buy:ipreset")
