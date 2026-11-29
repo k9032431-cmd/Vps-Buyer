@@ -132,7 +132,7 @@ def make_port_app(ip_sequence):
 
 async def port_scenario():
     from bot.providers.hostvds import Flavor
-    # 1) random network allocation: hunt until 2 IPs from 94.103.80.# show up
+    # 1) random network allocation: hunt until 2 IPs from 94.103.80.0/24 show up
     app, st = make_port_app(["123.45.0.5", "207.1.2.9", "94.103.80.11", "123.45.0.6", "94.103.80.12"] +
                             [f"123.45.0.{i}" for i in range(10, 60)])
     server = TestServer(app)

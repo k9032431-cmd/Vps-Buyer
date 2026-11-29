@@ -142,7 +142,7 @@ async def scenario():
         assert "🇫🇷 Париж · eu-west2" in (await ctx.get_data())["region_labels"].values()
         await dp.feed_update(bot, cb_update(2, f"buy:reg:{paris}"))
         text = s.texts()[-1]
-        assert "<code>95.182.87.#</code> · свободно 5" in text and "45.10.20" not in text, text
+        assert "<code>95.182.87.0/24</code> · свободно 5" in text and "45.10.20" not in text, text
         assert "Скрыто блоков без свободных IP: 1" in text
         await dp.feed_update(bot, cb_update(3, "buy:ipt:0"))
         await dp.feed_update(bot, cb_update(4, "buy:ipok"))

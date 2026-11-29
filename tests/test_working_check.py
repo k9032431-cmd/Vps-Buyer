@@ -318,7 +318,7 @@ async def picker_scenario():
         assert "🟢 Выбрать рабочие" in [b.text for row in last.reply_markup.inline_keyboard for b in row]
         await dp.feed_update(bot, cb_update(2, "buy:ipwork"))
         data = await ctx.get_data()
-        assert [data["pools"][i]["prefix"] for i in data["selected"]] == ["142.93.96.0/20"]
+        assert [data["pools"][i]["prefix"] for i in data["selected"]] == ["142.93.99.0/24"], "the /24 that passed"
         await dp.feed_update(bot, cb_update(3, "buy:ipg:142.93"))
         assert "🟢 рабочих 1 · 🚫" not in s.texts()[-1] and "🟢 рабочих 1" in s.texts()[-1]
         # speed choice on the order summary

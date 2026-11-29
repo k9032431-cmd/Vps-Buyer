@@ -152,7 +152,7 @@ async def scenario():
         text = s.texts()[-1]
         print("\n" + text)
         for block in ("95.182.80", "95.182.83", "31.44.2", "185.22.152", "185.22.153"):
-            assert f"<code>{block}.#</code>" in text, block
+            assert f"<code>{block}.0/24</code>" in text, block
         last = next(c for c in reversed(s.calls) if getattr(c, "reply_markup", None))
         assert "🔍 Разведать доступные IP" in [b.text for row in last.reply_markup.inline_keyboard for b in row]
     finally:

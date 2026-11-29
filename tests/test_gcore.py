@@ -234,7 +234,7 @@ async def auto_scout_scenario():
         await dp.feed_update(bot, cb_update(1, "buy:reg:0"))
         assert any("подсети ещё неизвестны" in t for t in s.texts())
         text = s.texts()[-1]
-        assert "92.38.140.#" in text and "92.38.143.#" in text and "5.188.120.#" in text, text
+        assert "92.38.140.0/24" in text and "92.38.143.0/24" in text and "5.188.120.0/24" in text, text
         assert "выпадал" in text and not st["created"], "IPs only, no servers"
         assert set(st["deleted_rips"]) == set(st["rips"]), "every IP released"
         assert "92.38.140.0/22" in await db.subnets("gcore", "128")

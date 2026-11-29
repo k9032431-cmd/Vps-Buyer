@@ -159,29 +159,32 @@ async def scenario():
         await dp.feed_update(bot, cb_update(1, "buy:reg:0"))
         groups = s.texts()[-1]
         print(groups, "\n")
-        assert "подсетей: <b>4</b>" in groups and "<code>142.93.#.#</code> — 2 подсети" in groups and "— 1 подсеть" in groups
-        assert "142.93.#.# · 2" in markup_texts(s)
+        # every subnet is shown as its /24s
+        assert "подсетей: <b>176</b>" in groups and "<code>142.93.#.#</code> — 32 подсети" in groups
+        assert "<code>164.92.#.#</code> — 16 подсетей" in groups
+        assert "142.93.#.# · 32" in markup_texts(s)
         await dp.feed_update(bot, cb_update(2, "buy:ipg:142.93"))
         sub = s.texts()[-1]
         print(sub, "\n")
-        assert "<code>142.93.96.0/20</code> · 16 бл." in sub and "164.92" not in sub
-        await dp.feed_update(bot, cb_update(3, "buy:ipt:1"))         # tick 142.93.96.0/20
-        assert "✅ 142.93.96.0/20" in markup_texts(s)
+        assert "<code>142.93.96.0/24</code> · 1 бл." in sub and "142.93.96.0/20" not in sub and "164.92" not in sub
+        i100 = [p["prefix"] for p in (await ctx.get_data())["pools"]].index("142.93.100.0/24")
+        await dp.feed_update(bot, cb_update(3, f"buy:ipt:{i100}"))   # tick 142.93.100.0/24
+        assert "✅ 142.93.100.0/24" in markup_texts(s)
         await dp.feed_update(bot, cb_update(4, "buy:ipg:-"))         # back to groups
-        assert "✅ 142.93.#.# · 2" in markup_texts(s)
+        assert "✅ 142.93.#.# · 32" in markup_texts(s)
         await dp.feed_update(bot, cb_update(5, "buy:ip:custom"))      # own subnet with a mask
         await dp.feed_update(bot, text_update(6, "46.101.128.0/18"))
         assert "<code>46.101.128.0/18</code>" in s.texts()[-1] and "Выбрано: <b>2</b>" in s.texts()[-1]
         await dp.feed_update(bot, cb_update(7, "buy:ipok"))
         data = await ctx.get_data()
-        assert data["prefixes"] == ["142.93.96.0/20", "46.101.128.0/18"], data["prefixes"]
+        assert data["prefixes"] == ["142.93.100.0/24", "46.101.128.0/18"], data["prefixes"]
         await dp.feed_update(bot, cb_update(8, "buy:cnt:2"))
         await dp.feed_update(bot, cb_update(9, "buy:fl:0"))
         await dp.feed_update(bot, cb_update(10, "buy:img:0"))
         assert "Как входить на сервер" in s.texts()[-1]
         await dp.feed_update(bot, cb_update(110, "buy:auth:pw"))
         confirm = s.texts()[-1]
-        assert "Ищем IP: <code>142.93.96.0/20</code>, <code>46.101.128.0/18</code>" in confirm, confirm
+        assert "Ищем IP: <code>142.93.100.0/24</code>, <code>46.101.128.0/18</code>" in confirm, confirm
         assert "Быстрый режим" not in confirm
         data = await ctx.get_data()
 
@@ -267,7 +270,7 @@ async def stale_scenario():
                             "region_labels": {"fra1": "🇩🇪 Франкфурт · fra1"}})
         await dp.feed_update(bot, cb_update(1, "buy:reg:0"))
         pools = (await ctx.get_data())["pools"]
-        old = next(i for i, p in enumerate(pools) if p["prefix"] == "46.101.128.0/17")
+        old = next(i for i, p in enumerate(pools) if p["prefix"] == "46.101.128.0/24")
         await dp.feed_update(bot, cb_update(2, f"buy:ipt:{old}"))
         await dp.feed_update(bot, cb_update(3, "buy:ipok"))
         await dp.feed_update(bot, cb_update(4, "buy:cnt:1"))

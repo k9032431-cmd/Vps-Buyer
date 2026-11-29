@@ -90,7 +90,7 @@ async def scenario():
 
         # 3) the admin opens the location again: the saved subnets come pre-selected (to edit them)
         await dp.feed_update(bot, cb(9, "buy:reg:0", UID))
-        assert "Выбрано: <b>2</b>" in s.texts()[-1] and "✅ 95.182.87.#" in [b.text for b in buttons(s)]
+        assert "Выбрано: <b>2</b>" in s.texts()[-1] and "✅ 95.182.87.0/24" in [b.text for b in buttons(s)]
         await dp.feed_update(bot, cb(10, "buy:ipt:0", UID))  # drop 94.103.80
         before = len(s.calls)
         await dp.feed_update(bot, cb(11, "buy:ipsave", UID))
@@ -129,7 +129,7 @@ async def scenario():
 
         # 5) admin list of saved subnets, delete → users are told to contact the admin again
         await dp.feed_update(bot, cb(14, "presets", UID))
-        assert "Amsterdam" in s.texts()[-1] and "<code>95.182.87.#</code>" in s.texts()[-1]
+        assert "Amsterdam" in s.texts()[-1] and "<code>95.182.87.0/24</code>" in s.texts()[-1]
         before = len(s.texts())
         await dp.feed_update(bot, cb(15, "presets", USER))
         assert len(s.texts()) == before, "users can't open the admin's subnet list"

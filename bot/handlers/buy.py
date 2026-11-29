@@ -2,6 +2,7 @@ import asyncio
 import ipaddress
 import logging
 import time
+from collections import Counter
 from dataclasses import asdict
 
 from aiogram import Bot, F, Router
@@ -187,8 +188,8 @@ async def choose_ip(cb: CallbackQuery, state: FSMContext):
         log.warning("ip_pools failed: %s", e)
         pools = []
     if data["provider"] in SUBNET_PROVIDERS:
-        pools = _mark_hits(pools, await db.seen_ips(data["provider"], region),
-                           await db.subnets(data["provider"], region))
+        seen = await db.seen_ips(data["provider"], region)
+        pools = _split24(_mark_hits(pools, seen, await db.subnets(data["provider"], region)), seen)
     else:
         pools = _merge_seen(pools, await db.seen_ips(data["provider"], region),
                             await db.subnets(data["provider"], region))
@@ -356,14 +357,15 @@ async def ip_export(cb: CallbackQuery, state: FSMContext, bot: Bot):
                                show_alert=True)
     await cb.answer("📄 Готовлю файлы…")
     name = f"{data['provider']}_{data['region']}".replace("/", "-")
-    subnets_txt = "\n".join(str(n) for n in nets) + "\n"
+    subnets_txt = "".join(f"{sub}\n" for n in nets
+                          for sub in (n.subnets(new_prefix=24) if n.prefixlen < 24 else [n]))
     label = data.get("region_label", data["region"])
     count = f"{total:,}".replace(",", " ")
     wait = await bot.send_message(cb.from_user.id, f"⏳ Собираю {count} IP…") if total > 200_000 else None
     files = await asyncio.to_thread(export_files, name, nets)  # big lists take a few seconds
     await bot.send_document(cb.from_user.id, BufferedInputFile(subnets_txt.encode(), f"subnets_{name}.txt"),
                             caption=f"🌐 Подсети · {hd.quote(PROVIDER_NAMES[data['provider']])} · {hd.quote(label)}\n"
-                                    f"Подсетей: <b>{len(nets)}</b>")
+                                    f"Подсетей /24: <b>{subnets_txt.count(chr(10))}</b>")
     for i, (fname, blob) in enumerate(files, 1):
         note = (" · в архиве .zip (слишком большой для Telegram как .txt)" if fname.endswith(".zip") else "")
         part = f" · часть {i} из {len(files)}" if len(files) > 1 else ""
@@ -451,6 +453,26 @@ def _mark_hits(pools: list[IpPool], seen: list[str], subnets: list[str]) -> list
                 p.hits += 1
                 break
     return sorted(pools, key=lambda p: ipaddress.ip_network(p.prefix, strict=False))
+
+
+SPLIT24_MAX = 65536  # /24s shown at most (a city's whole geofeed is far below that)
+
+
+def _split24(pools: list[IpPool], seen: list[str]) -> list[IpPool]:
+    """Wide subnets as their /24s, each with its own "came up here" count."""
+    nets = [ipaddress.ip_network(p.prefix, strict=False) for p in pools]
+    if sum(max(1, n.num_addresses // 256) for n in nets if n.version == 4) > SPLIT24_MAX:
+        return pools
+    hits = Counter(prefix24(ip) for ip in seen if ":" not in ip)
+    out = []
+    for p, net in zip(pools, nets):
+        if net.version != 4 or net.prefixlen >= 24:
+            out.append(p)
+            continue
+        for sub in net.subnets(new_prefix=24):
+            block = str(sub.network_address).rsplit(".", 1)[0]
+            out.append(IpPool(str(sub), p.network_id, [str(sub)], p.subnet_id, None, hits.get(block, 0)))
+    return out
 
 
 def _pool_checks(prefix: str, stats: dict[str, list[int]]) -> tuple[int, int]:
@@ -639,7 +661,7 @@ async def render_ip_screen(msg: Message, state: FSMContext, edit: bool):
     text = (f"🌐 <b>Шаг 3.</b> Какие IP искать?\n"
             f"📍 {hd.quote(data['region_label'])} · блоков: <b>{len(pools)}</b>\n\n")
     if pools:
-        text += "\n".join(f"{'✅' if i in selected else _work_mark(p) or '▫️'} <code>{p['prefix']}.#</code>"
+        text += "\n".join(f"{'✅' if i in selected else _work_mark(p) or '▫️'} <code>{p['prefix']}.0/24</code>"
                           + (f" · свободно {p['free']}" if p.get("free") else "")
                           + (f" · выпадал {p['hits']}×" if p.get("hits") else "") + _work_note(p)
                           for i, p in enumerate(pools[:150]))
@@ -659,7 +681,7 @@ async def render_ip_screen(msg: Message, state: FSMContext, edit: bool):
     total = len(selected) + len(custom)
     text += ("\n\n💡 Отметьте <b>один или несколько</b> блоков — бот купит сервер, как только выпадет любой из них."
              f"\n\n☑️ Выбрано: <b>{total}</b>") + _admin_note(data)
-    buttons = [Btn(text=f"{'✅ ' if i in selected else (_work_mark(p) + ' ').lstrip()}{p['prefix']}.#",
+    buttons = [Btn(text=f"{'✅ ' if i in selected else (_work_mark(p) + ' ').lstrip()}{p['prefix']}.0/24",
                    callback_data=f"buy:ipt:{i}")
                for i, p in enumerate(shown)]
     rows = grid(buttons, 2)
@@ -725,9 +747,11 @@ def _merge_seen(pools: list[IpPool], seen: list[str], subnets: list[str] = ()) -
 
 
 def show_prefix(prefix: str) -> str:
-    """"95.182.87" → "95.182.87.#", "94" → "94.#.#.#"."""
-    parts = prefix.split(".")
-    return ".".join(parts + ["#"] * (4 - len(parts))) if len(parts) < 4 else prefix
+    """"95.182.87" → "95.182.87.0/24", "5.188" → "5.188.0.0/16"; CIDRs as they are."""
+    if "/" in prefix:
+        return prefix
+    parts = prefix.rstrip(".#").split(".")
+    return ".".join(parts + ["0"] * (4 - len(parts))) + f"/{8 * len(parts)}" if len(parts) < 4 else prefix
 
 
 @router.callback_query(F.data == "buy:ip:custom")
@@ -1328,7 +1352,7 @@ async def scan_offer(cb: CallbackQuery, state: FSMContext):
         "1️⃣ создаст самый дешёвый сервер (по скорости — несколько сразу)\n"
         "2️⃣ запишет, какой IP он получил\n"
         "3️⃣ сразу удалит сервер и перейдёт к следующему\n"
-        "4️⃣ в конце пришлёт отчёт: какие блоки <code>a.b.c.#</code> сейчас выдаются\n\n"
+        "4️⃣ в конце пришлёт отчёт: какие подсети <code>a.b.c.0/24</code> сейчас выдаются\n\n"
         f"⚙️ Тариф для проверки: <b>{hd.quote(flavor.name)}</b> · {hour:g} {cur}/час\n"
         "💸 Оплата почасовая — каждый пробный сервер обходится примерно в час тарифа.\n\n"
         f"⚡ Скорость: <b>{par}</b> одновременно — в {par} раз быстрее, цена та же (платите за каждый сервер, "
@@ -1446,7 +1470,7 @@ def _scan_text(job: ScanJob, label: str, done: bool = False) -> str:
             f"🌐 IP: <b>{len(job.ips)}</b>\n")
     blocks = job.blocks()
     if blocks:
-        text += f"📊 Блоков: <b>{len(blocks)}</b> · чаще всего <code>{blocks[0][0]}.#</code> ({blocks[0][1]})\n"
+        text += f"📊 Блоков: <b>{len(blocks)}</b> · чаще всего <code>{blocks[0][0]}.0/24</code> ({blocks[0][1]})\n"
     eta = job.eta_seconds()
     if not done and eta:
         text += f"⏱ Осталось примерно: <b>{_fmt_duration(eta)}</b>\n"
@@ -1492,7 +1516,7 @@ async def _run_scan(bot: Bot, msg: Message, uid: int, acc: db.Account, job: Scan
               f"🖥 Проверено серверов: <b>{job.created}</b> · получено IP: <b>{len(job.ips)}</b>")]
     if blocks:
         lines.append(f"🌐 Найдено блоков: <b>{len(blocks)}</b>\n")
-        lines += [f"▫️ <code>{p}.#</code> — {n} из {len(job.ips)} ({n * 100 // len(job.ips)}%)" for p, n in blocks]
+        lines += [f"▫️ <code>{p}.0/24</code> — {n} из {len(job.ips)} ({n * 100 // len(job.ips)}%)" for p, n in blocks]
         if job.subnets:
             lines.append("\n🧩 <b>Подсети</b> (по маске IP — все их блоки добавлены в выбор IP):")
             lines += [f"▫️ <code>{c}</code>" for c in job.subnets[:20]]

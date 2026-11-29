@@ -58,7 +58,8 @@ async def handler():
     assert [d.document.filename for d in docs] == ["subnets_hostvds_eu-north3.txt", "ips_hostvds_eu-north3.txt"]
     subnets = docs[0].document.data.decode().split()
     ips = docs[1].document.data.decode().split()
-    assert subnets == ["95.182.87.0/24", "185.190.52.0/22"], subnets
+    assert subnets == ["95.182.87.0/24", "185.190.52.0/24", "185.190.53.0/24", "185.190.54.0/24",
+                       "185.190.55.0/24"], subnets
     assert len(ips) == 254 + 1022 and ips[0] == "95.182.87.1" and "185.190.55.254" in ips and "185.190.52.0" not in ips
     # only the chosen one
     await ctx.update_data(selected=[2])

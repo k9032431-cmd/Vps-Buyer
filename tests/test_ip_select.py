@@ -61,15 +61,15 @@ async def scenario():
                             "flavors": [{"id": "f", "name": "f", "vcpus": 1, "ram_mb": 1024, "disk_gb": 10, "price": ""}]})
         await dp.feed_update(bot, cb_update(1, "buy:reg:0"))
         # blocks: 94.103.80, 95.182.84, 95.182.85, 95.182.86, 95.182.87 ; no "Готово" until something is picked
-        assert [b.text for b in buttons(s)][:5] == ["94.103.80.#", "95.182.84.#", "95.182.85.#", "95.182.86.#",
-                                                   "95.182.87.#"]
+        assert [b.text for b in buttons(s)][:5] == ["94.103.80.0/24", "95.182.84.0/24", "95.182.85.0/24", "95.182.86.0/24",
+                                                   "95.182.87.0/24"]
         assert not any(b.callback_data == "buy:ipok" for b in buttons(s))
 
         await dp.feed_update(bot, cb_update(2, "buy:ipt:4"))   # tick 95.182.87
         await dp.feed_update(bot, cb_update(3, "buy:ipt:0"))   # tick 94.103.80
         await dp.feed_update(bot, cb_update(4, "buy:ipt:0"))   # untick 94.103.80
         await dp.feed_update(bot, cb_update(5, "buy:ipt:1"))   # tick 95.182.84
-        assert "✅ 95.182.87.#" in [b.text for b in buttons(s)] and "Выбрано: <b>2</b>" in s.texts()[-1]
+        assert "✅ 95.182.87.0/24" in [b.text for b in buttons(s)] and "Выбрано: <b>2</b>" in s.texts()[-1]
 
         # manual entry of several prefixes: one is a listed block (gets ticked), one is new
         await dp.feed_update(bot, cb_update(6, "buy:ip:custom"))
@@ -77,13 +77,13 @@ async def scenario():
         msg = Message(message_id=9, date=datetime.now(), chat=Chat(id=UID, type="private"), from_user=user,
                       text="94.103.80, 5.188")
         await dp.feed_update(bot, Update(update_id=7, message=msg))
-        assert "Выбрано: <b>4</b>" in s.texts()[-1] and "<code>5.188.#.#</code>" in s.texts()[-1], s.texts()[-1]
+        assert "Выбрано: <b>4</b>" in s.texts()[-1] and "<code>5.188.0.0/16</code>" in s.texts()[-1], s.texts()[-1]
 
         await dp.feed_update(bot, cb_update(8, "buy:ipok"))
         data = await ctx.get_data()
         assert data["prefixes"] == ["94.103.80", "95.182.84", "95.182.87", "5.188"], data["prefixes"]
         assert data["targets"] == [["pub", "s2"], ["pub", "s1"], ["pub", "s1"], [None, None]], data["targets"]
-        assert "<code>95.182.87.#</code>" in s.texts()[-1]
+        assert "<code>95.182.87.0/24</code>" in s.texts()[-1]
 
         await dp.feed_update(bot, cb_update(9, "buy:cnt:2"))
         await dp.feed_update(bot, cb_update(10, "buy:fl:0"))
@@ -92,8 +92,8 @@ async def scenario():
         await dp.feed_update(bot, cb_update(111, "buy:auth:pw"))
         confirm = s.texts()[-1]
         print(confirm)
-        assert "Ищем IP: <code>94.103.80.#</code>, <code>95.182.84.#</code>, <code>95.182.87.#</code>, " \
-               "<code>5.188.#.#</code>" in confirm
+        assert "Ищем IP: <code>94.103.80.0/24</code>, <code>95.182.84.0/24</code>, <code>95.182.87.0/24</code>, " \
+               "<code>5.188.0.0/16</code>" in confirm
 
         # buy: every found server is sent right away and saved to "My servers"
         from bot.providers import Server

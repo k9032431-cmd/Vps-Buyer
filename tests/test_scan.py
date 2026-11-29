@@ -63,7 +63,7 @@ async def scenario():
         report = next(t for t in s.texts() if "Отчёт разведки" in t)
         print("\n" + report)
         assert "Проверено серверов: <b>5</b> · получено IP: <b>5</b>" in report
-        assert "<code>31.184.2.#</code> — 3 из 5 (60%)" in report and "<code>5.188.1.#</code> — 2 из 5 (40%)" in report
+        assert "<code>31.184.2.0/24</code> — 3 из 5 (60%)" in report and "<code>5.188.1.0/24</code> — 2 из 5 (40%)" in report
         assert len(st["deleted"]) == 5, "every probe server is deleted"
         assert buy.JOBS == {}
 
@@ -91,7 +91,7 @@ async def scenario():
         # the blocks now show up in the IP step
         await dp.feed_update(bot, cb_update(4, "buy:reg:0"))
         ip_screen = s.texts()[-1]
-        assert "<code>31.184.2.#</code>" in ip_screen and "<code>5.188.1.#</code>" in ip_screen
+        assert "<code>31.184.2.0/24</code>" in ip_screen and "<code>5.188.1.0/24</code>" in ip_screen
     finally:
         await srv.close()
         selectel.asyncio.sleep = orig_sleep
