@@ -22,9 +22,9 @@ def test_card():
     card = server_card("1.2.3.4", "pw", "vps-a1", "🇩🇪 Фалькенштайн · fsn1", provider="hetzner", specs=specs)
     print(card)
     for part in ("🖥 <b>vps-a1</b> · Hetzner · cx23", "<blockquote>🧠 vCPU: 2\n💾 RAM: 4 ГБ\n🗄 Диск: 40 ГБ",
-                 "💿 ОС: Ubuntu 24.04", "📍 Локация: 🇩🇪 Фалькенштайн · fsn1</blockquote>",
+                 "💿 ОС: Ubuntu 24.04", "📍 Локация: 🇩🇪 Фалькенштайн · fsn1</blockquote>\n\n🔑 <b>Данные для подключения</b>",
                  "🔑 <b>Данные для подключения</b>\n<blockquote>IP: <code>1.2.3.4</code>\nЛогин: <code>root</code>\n"
-                 "Пароль: <code>pw</code>\nSSH: <code>ssh root@1.2.3.4</code></blockquote>", "🗓 Куплен:"):
+                 "Пароль: <code>pw</code>\nSSH: <code>ssh root@1.2.3.4</code></blockquote>\n\n🗓 Куплен:"):
         assert part in card, part
     assert "Канал" not in card, "unknown port speed is not made up"
     assert "📶 Канал: Unlimited 1 Gbps" in server_card("1.1.1.1", "p", specs={"port": "Unlimited 1 Gbps"})

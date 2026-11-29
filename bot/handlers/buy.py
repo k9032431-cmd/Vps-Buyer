@@ -1318,11 +1318,13 @@ def server_card(ip: str, password: str | None, name: str = "", label: str = "", 
     if key_name:
         login.append(f"Вход по SSH-ключу «{hd.quote(key_name)}»")
     login.append(f"SSH: <code>ssh root@{ip}</code>")
-    text = f"🖥 {title}\n" if title else ""
-    if about:
-        text += "<blockquote>" + "\n".join(about) + "</blockquote>\n"
-    text += "🔑 <b>Данные для подключения</b>\n<blockquote>" + "\n".join(login) + "</blockquote>\n"
-    text += f"🗓 Куплен: {now_text()}"
+    parts = []
+    if title or about:  # the server — then an empty line — how to log in
+        parts.append((f"🖥 {title}\n" if title else "")
+                     + ("<blockquote>" + "\n".join(about) + "</blockquote>" if about else ""))
+    parts.append("🔑 <b>Данные для подключения</b>\n<blockquote>" + "\n".join(login) + "</blockquote>")
+    parts.append(f"🗓 Куплен: {now_text()}")
+    text = "\n\n".join(p.rstrip("\n") for p in parts)
     return text
 
 
