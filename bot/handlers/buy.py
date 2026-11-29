@@ -1,6 +1,7 @@
 import asyncio
 import ipaddress
 import logging
+import re
 import time
 from collections import Counter
 from dataclasses import asdict
@@ -615,7 +616,7 @@ async def render_subnet_screen(msg: Message, state: FSMContext, edit: bool):
         rows.append([Btn(text="☑️ Все в группе", callback_data="buy:ipgall"),
                      Btn(text="⬅️ К группам", callback_data="buy:ipg:-")])
     if custom:
-        text += "\n\n✏️ Добавлено вручную: " + ", ".join(f"<code>{show_prefix(c)}</code>" for c in custom)
+        text += _custom_note(custom)
     text += f"\n\n☑️ Выбрано: <b>{total}</b>" + _admin_note(data)
     rows += _admin_rows(data, total)
     if total:
@@ -677,7 +678,7 @@ async def render_ip_screen(msg: Message, state: FSMContext, edit: bool):
     if data.get("full_blocks"):
         text += f"\n\n🙈 <i>Скрыто блоков без свободных IP: {data['full_blocks']}</i>"
     if custom:
-        text += "\n\n✏️ Добавлено вручную: " + ", ".join(f"<code>{show_prefix(c)}</code>" for c in custom)
+        text += _custom_note(custom)
     total = len(selected) + len(custom)
     text += ("\n\n💡 Отметьте <b>один или несколько</b> блоков — бот купит сервер, как только выпадет любой из них."
              f"\n\n☑️ Выбрано: <b>{total}</b>") + _admin_note(data)
@@ -754,16 +755,31 @@ def show_prefix(prefix: str) -> str:
     return ".".join(parts + ["0"] * (4 - len(parts))) + f"/{8 * len(parts)}" if len(parts) < 4 else prefix
 
 
+def _custom_note(custom: list[str]) -> str:
+    """Hand-added subnets on the picker: a count and the first few (lists can be thousands long)."""
+    if not custom:
+        return ""
+    shown = ", ".join(f"<code>{show_prefix(c)}</code>" for c in custom[:10])
+    more = f" и ещё {len(custom) - 10}" if len(custom) > 10 else ""
+    return f"\n\n✏️ Добавлено вручную: <b>{len(custom)}</b> — {shown}{more}"
+
+
+CUSTOM_DONE = kb([Btn(text="✅ Готово", callback_data="buy:ipback")])
+
+
 @router.callback_query(F.data == "buy:ip:custom")
 async def custom_prefix(cb: CallbackQuery, state: FSMContext):
     await state.set_state(Buy.custom_prefix)
-    await cb.message.edit_text("✏️ <b>Свой IP</b>\n\nОтправьте начало IP-адреса:\n"
-                               "• <code>95.182.87</code> — блок 95.182.87.#\n"
-                               "• <code>94.103</code> — любой 94.103.#.#\n"
-                               "• <code>94</code> — любой 94.#.#.#\n"
-                               "• <code>142.93.96.0/20</code> — подсеть с маской\n\n"
-                               "💡 Можно несколько сразу: <code>95.182.87 94.103.80</code>",
-                               reply_markup=kb(back("buy:ipback", "⬅️ Назад к списку")))
+    await cb.message.edit_text("✏️ <b>Свои IP / подсети</b>\n\nОтправьте списком — как угодно, через пробел, "
+                               "запятую или каждую с новой строки:\n"
+                               "• <code>95.182.87</code> — подсеть 95.182.87.0/24\n"
+                               "• <code>94.103</code> — вся 94.103.0.0/16\n"
+                               "• <code>142.93.96.0/20</code>, <code>5.9.3.32/28</code> — подсеть с любой маской\n"
+                               "• <code>5.9.4.17</code> — один IP\n\n"
+                               "📎 Длинный список — несколькими сообщениями подряд или <b>.txt-файлом</b>.\n"
+                               "Потом нажмите «✅ Готово».",
+                               reply_markup=kb([Btn(text="✅ Готово", callback_data="buy:ipback")],
+                                               back("buy:ipback", "⬅️ Назад к списку")))
     await cb.answer()
 
 
@@ -788,24 +804,59 @@ def _parse_prefix(raw: str) -> str | None:
     return None
 
 
+PREFIX_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){0,3})(?:\.#)*(?:/(\d{1,2}))?(?![\d.])")
+
+
+def parse_prefixes(text: str) -> tuple[list[str], int]:
+    """Every IP / prefix / CIDR found in free text (lines, commas, formatting); also how many tokens
+    were skipped as not an address."""
+    found, skipped = [], 0
+    for token in re.split(r"[\s,;]+", text):
+        token = token.strip("()[]{}<>\"'`*_~|—–-")
+        if not token:
+            continue
+        m = PREFIX_RE.fullmatch(token)
+        value = _parse_prefix(f"{m.group(1)}/{m.group(2)}" if m and m.group(2) else m.group(1)) if m else None
+        if value and value.count(".") == 3 and "/" not in value:
+            value += "/32"  # a single IP
+        if value:
+            found.append(value)
+        else:
+            skipped += 1
+    return list(dict.fromkeys(found)), skipped
+
+
 @router.message(Buy.custom_prefix)
-async def custom_prefix_set(message: Message, state: FSMContext):
-    raw = [x for x in message.text.replace(",", " ").replace(";", " ").split() if x]
-    parsed = [_parse_prefix(x) for x in raw]
-    if not raw or None in parsed:
-        await message.answer("⚠️ Не понял формат. Пример: <code>95.182.87</code> или <code>94 95.182</code>")
+async def custom_prefix_set(message: Message, state: FSMContext, bot: Bot):
+    if message.document:  # a .txt list
+        if (message.document.file_size or 0) > 20 * 1024 * 1024:
+            return await message.answer("⚠️ Файл больше 20 МБ — разбейте его на части.")
+        text = (await bot.download(message.document)).read().decode("utf-8", "replace")
+    else:
+        text = message.text or message.caption or ""
+    parsed, skipped = parse_prefixes(text)
+    if not parsed:
+        await message.answer("⚠️ Не нашёл ни одного IP или подсети. Пример: <code>95.182.87</code>, "
+                             "<code>5.9.3.32/28</code>", reply_markup=CUSTOM_DONE)
         return
     data = await state.get_data()
     pool_index = {p["prefix"]: i for i, p in enumerate(data["pools"])}
     selected, custom = set(data.get("selected", [])), list(data.get("custom", []))
+    known = set(custom)
+    added = 0
     for prefix in parsed:
         if prefix in pool_index and pool_index[prefix] < MAX_IP_BUTTONS:
             selected.add(pool_index[prefix])        # it's a listed block → just tick it
-        elif prefix not in custom:
+            added += 1
+        elif prefix not in known:
             custom.append(prefix)
+            known.add(prefix)
+            added += 1
     await state.update_data(selected=sorted(selected), custom=custom)
-    await state.set_state(None)
-    await render_ip_screen(message, state, edit=False)
+    # stay here: a long list comes in several messages
+    await message.answer(f"✅ Добавлено: <b>{added}</b> · всего своих: <b>{len(custom)}</b>"
+                         + (f"\n⚠️ Пропущено непонятных строк: {skipped}" if skipped else "")
+                         + "\n\n📎 Отправьте ещё или нажмите «✅ Готово».", reply_markup=CUSTOM_DONE)
 
 
 def _targets(pools: list[dict], prefixes: list[str]) -> list[list]:
@@ -813,8 +864,8 @@ def _targets(pools: list[dict], prefixes: list[str]) -> list[list]:
     result = []
     for prefix in prefixes:
         exact = next((p for p in pools if p["prefix"] == prefix), None)
-        inside = next((p for p in pools if p["network_id"] and (p["prefix"] + ".").startswith(prefix + ".")), None)
-        if exact and exact["network_id"]:
+        inside = next((p for p in pools if p.get("network_id") and (p["prefix"] + ".").startswith(prefix + ".")), None)
+        if exact and exact.get("network_id"):
             result.append([exact["network_id"], exact.get("subnet_id")])
         elif inside:
             result.append([inside["network_id"], None])

@@ -68,6 +68,55 @@ async def handler():
     assert docs[0].document.data.decode().split() == ["95.182.87.0/24"]
 
 
+async def custom_list():
+    """A long list of working subnets pasted over several messages and as a .txt file is taken whole."""
+    import io
+    from datetime import datetime
+    from aiogram.types import Chat, Document, Message, Update, User
+    from bot.handlers.buy import parse_prefixes
+    found, skipped = parse_prefixes("5.9.0.0/23\n~~5.9.2.0/24~~\n5.9.3.32/28, 46.4.186.0/24 junk 5.9.4.17 300.1.1.1")
+    assert found == ["5.9.0.0/23", "5.9.2.0/24", "5.9.3.32/28", "46.4.186.0/24", "5.9.4.17/32"] and skipped == 2
+    s = FakeSession()
+    bot = Bot("1:x", session=s)
+    dp = Dispatcher()
+    for r in (menu.router, accounts.router, servers.router, buy.router, update.router):
+        r._parent_router = None
+    dp.include_routers(menu.router, accounts.router, servers.router, buy.router, update.router)
+    ctx = dp.fsm.get_context(bot, UID, UID)
+    await ctx.set_data({"provider": "hetzner", "region": "fsn1", "region_label": "🇩🇪 Фалькенштайн", "account_id": 1,
+                        "pools": [{"prefix": "5.9.2.0/24", "cidrs": []}], "selected": [], "custom": [], "is_admin": True})
+    await dp.feed_update(bot, cb_update(1, "buy:ip:custom"))
+    user = User(id=UID, is_bot=False, first_name="A")
+
+    def msg(n, text=None, document=None):
+        return Update(update_id=n, message=Message(message_id=n, date=datetime.now(), chat=Chat(id=UID, type="private"),
+                                                    from_user=user, text=text, document=document))
+    first = "\n".join(f"46.4.{i}.0/27" for i in range(150)) + "\n5.9.2.0/24"  # ~3000 chars
+    await dp.feed_update(bot, msg(2, first))
+    assert "Добавлено: <b>151</b>" in s.texts()[-1]
+    await dp.feed_update(bot, msg(3, "46.4.200.0/26\n46.4.0.0/27"))  # the rest of a split message (+ a repeat)
+    assert "Добавлено: <b>1</b>" in s.texts()[-1] and "всего своих: <b>151</b>" in s.texts()[-1]
+    orig = bot.download
+
+    async def download(doc, *a, **k):
+        return io.BytesIO("\n".join(f"5.9.{i}.32/28" for i in range(3, 103)).encode())
+    bot.download = download
+    try:
+        await dp.feed_update(bot, msg(4, document=Document(file_id="f", file_unique_id="u", file_name="ok.txt",
+                                                              file_size=2000)))
+    finally:
+        bot.download = orig
+    assert "всего своих: <b>251</b>" in s.texts()[-1]
+    data = await ctx.get_data()
+    assert data["selected"] == [0], "a listed subnet is ticked, not added twice"
+    await dp.feed_update(bot, cb_update(5, "buy:ipback"))  # «✅ Готово»
+    screen = s.texts()[-1]
+    assert "Добавлено вручную: <b>251</b>" in screen and "и ещё 241" in screen and len(screen) < 4096
+    await dp.feed_update(bot, cb_update(6, "buy:ipok"))
+    data = await ctx.get_data()
+    assert len(data["prefixes"]) == 252 and "5.9.3.32/28" in data["prefixes"]
+
+
 def test_export():
     # whole known subnets, /24 for blocks learned from single IPs, CIDRs as they are, overlaps merged
     pools = [{"prefix": "185.190.52", "cidrs": ["185.190.52.0/22"]}, {"prefix": "185.190.53", "cidrs": ["185.190.52.0/22"]},
@@ -98,6 +147,7 @@ def test_export():
         b.TG_FILE_LIMIT = orig
     asyncio.run(port_policy())
     asyncio.run(handler())
+    asyncio.run(custom_list())
 
 
 if __name__ == "__main__":

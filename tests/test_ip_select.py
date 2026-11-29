@@ -77,6 +77,7 @@ async def scenario():
         msg = Message(message_id=9, date=datetime.now(), chat=Chat(id=UID, type="private"), from_user=user,
                       text="94.103.80, 5.188")
         await dp.feed_update(bot, Update(update_id=7, message=msg))
+        await dp.feed_update(bot, cb_update(71, "buy:ipback"))  # «✅ Готово»
         assert "Выбрано: <b>4</b>" in s.texts()[-1] and "<code>5.188.0.0/16</code>" in s.texts()[-1], s.texts()[-1]
 
         await dp.feed_update(bot, cb_update(8, "buy:ipok"))

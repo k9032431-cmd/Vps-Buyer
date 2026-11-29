@@ -174,6 +174,7 @@ async def scenario():
         assert "✅ 142.93.#.# · 32" in markup_texts(s)
         await dp.feed_update(bot, cb_update(5, "buy:ip:custom"))      # own subnet with a mask
         await dp.feed_update(bot, text_update(6, "46.101.128.0/18"))
+        await dp.feed_update(bot, cb_update(61, "buy:ipback"))  # «✅ Готово»
         assert "<code>46.101.128.0/18</code>" in s.texts()[-1] and "Выбрано: <b>2</b>" in s.texts()[-1]
         await dp.feed_update(bot, cb_update(7, "buy:ipok"))
         data = await ctx.get_data()
