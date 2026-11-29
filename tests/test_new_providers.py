@@ -47,9 +47,15 @@ def hetzner_app(ips):
         {"name": "fsn1", "city": "Falkenstein", "country": "DE"}, {"name": "hel1", "city": "Helsinki", "country": "FI"},
         {"name": "ash", "city": "Ashburn, VA", "country": "US"}]}))
     price = lambda loc: {"location": loc, "price_hourly": {"gross": "0.0063"}, "price_monthly": {"gross": "3.9500"}}
+    a.router.add_get("/v1/datacenters", lambda r: ok({"datacenters": [
+        {"name": "fsn1-dc14", "location": {"name": "fsn1"}, "server_types": {"available": [1, 2]}},
+        {"name": "hel1-dc2", "location": {"name": "hel1"}, "server_types": {"available": [1]}}],
+        "meta": {"pagination": {"next_page": None}}}))
     a.router.add_get("/v1/server_types", lambda r: ok({"server_types": [
-        {"name": "cx22", "cores": 2, "memory": 4.0, "disk": 40, "deprecated": False, "prices": [price("fsn1"), price("hel1")]},
-        {"name": "cax11", "cores": 2, "memory": 4.0, "disk": 40, "deprecated": False, "prices": [price("fsn1")]}],
+        {"id": 1, "name": "cx22", "cores": 2, "memory": 4.0, "disk": 40, "deprecated": False, "prices": [price("fsn1"), price("hel1")]},
+        {"id": 2, "name": "cax11", "cores": 2, "memory": 4.0, "disk": 40, "deprecated": False, "prices": [price("fsn1")]},
+        {"id": 3, "name": "cpx11", "cores": 2, "memory": 2.0, "disk": 40, "deprecated": False,
+         "prices": [price("fsn1")]}],  # priced but not orderable in fsn1 now
         "meta": {"pagination": {"next_page": None}}}))
     a.router.add_get("/v1/images", lambda r: ok({"images": [
         {"id": 67794396, "name": "ubuntu-24.04", "description": "Ubuntu 24.04", "architecture": "x86"},
@@ -111,6 +117,7 @@ async def hetzner_scenario():
             assert [p.prefix for p in await c.ip_pools("fsn1")] == ["116.202.0.0/16"]
             fl = await c.list_flavors("fsn1")
             assert fl[0].id == "cx22" and fl[0].price == "€3.95/мес · €0.0063/час" and fl[0].ram_mb == 4096
+            assert "cpx11" not in [f.id for f in fl], "priced but not orderable in this location"
             assert [i.id for i in await c.list_images("fsn1", fl[0])] == ["67794396"], "x86 image for cx"
             job = PurchaseJob("fsn1", fl[0], "67794396", None, ["116.202.0.0/16"], 2, max_attempts=0, parallel=1,
                               active_timeout=10, boot_volume_gb=10, port_parallel=3)

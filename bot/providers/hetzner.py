@@ -6,6 +6,7 @@ Subnets: Hetzner's geofeed lists every subnet by city. Fast mode: a Primary IP c
 created with exactly that IP (public_net.ipv4 = primary IP id). Wrong IPs are deleted right away — far
 cheaper than buying servers. The root password comes back in the create response (when no SSH key)."""
 import asyncio
+import secrets
 import time
 
 import aiohttp
@@ -102,11 +103,24 @@ class HetznerClient:
         return [IpPool(c, None, [c]) for c in nets]
 
     # ---------- types / images ----------
+    async def _available_types(self, region: str) -> set[int] | None:
+        """Server type ids that can be ordered in this location now (a price alone does not mean that)."""
+        try:
+            dcs = await self._all("/datacenters", "datacenters")
+        except ProviderError:
+            return None
+        ids = set()
+        for dc in dcs:
+            if (dc.get("location") or {}).get("name") == region:
+                ids |= set((dc.get("server_types") or {}).get("available") or [])
+        return ids or None
+
     async def list_flavors(self, region: str) -> list[Flavor]:
         flavors = []
+        available = await self._available_types(region)
         for t in await self._all("/server_types", "server_types"):
             price = next((p for p in t.get("prices", []) if p["location"] == region), None)
-            if not price or t.get("deprecated"):
+            if not price or t.get("deprecated") or (available is not None and t.get("id") not in available):
                 continue
             month = float(price["price_monthly"]["gross"])
             hour = float(price["price_hourly"]["gross"])
@@ -129,7 +143,7 @@ class HetznerClient:
     # ---------- Primary IPs (fast mode) ----------
     async def create_port(self, region: str, network_id: str | None, subnet_id: str | None) -> tuple[str, str]:
         data = await self._request("POST", "/primary_ips", {
-            "name": f"vps-buyer-{int(time.time() * 1000) % 10**10}", "type": "ipv4", "location": region,
+            "name": f"vps-buyer-{secrets.token_hex(5)}", "type": "ipv4", "location": region,
             "assignee_type": "server", "auto_delete": True})
         ip = data["primary_ip"]
         return str(ip["id"]), ip["ip"]
