@@ -6,6 +6,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton as Btn
 from aiogram.utils.text_decorations import html_decoration as hd
 
 from .. import db
+from ..errors import humanize
 from ..keyboards import back, kb
 from ..providers import PROVIDER_NAMES, Server
 from .accounts import make_client
@@ -246,7 +247,7 @@ async def foreign_delete(cb: CallbackQuery):
     await cb.answer()
     await cb.message.edit_text(f"⏳ Удаляю <code>{hd.quote(ip)}</code>…")
     failed = await _delete_live(cb.from_user.id, acc, [s])
-    text = (f"❌ <b>Не удалось удалить</b> <code>{hd.quote(ip)}</code>\n\n<code>{hd.quote(failed[0][1][:300])}</code>"
+    text = (f"❌ <b>Не удалось удалить</b> <code>{hd.quote(ip)}</code>\n\n{hd.quote(humanize(failed[0][1]))}"
             if failed else f"✅ Сервер <code>{hd.quote(ip)}</code> удалён.")
     await cb.message.edit_text(text, reply_markup=kb(back(f"srv:a:{acc_id}", "⬅️ К аккаунту")))
 
@@ -275,7 +276,7 @@ async def cleanup_leftovers(cb: CallbackQuery):
     failed = await _delete_live(uid, acc, leftovers)
     text = f"✅ Удалено: <b>{len(leftovers) - len(failed)}</b> из {len(leftovers)}"
     if failed:
-        text += "\n\n" + "\n".join(f"❌ <code>{s.ipv4[0] if s.ipv4 else s.name}</code>: {hd.quote(e[:100])}"
+        text += "\n\n" + "\n".join(f"❌ <code>{s.ipv4[0] if s.ipv4 else s.name}</code>: {hd.quote(humanize(e))}"
                                       for s, e in failed)
     await cb.message.edit_text(text[:4000], reply_markup=kb(back(f"srv:a:{acc.id}", "⬅️ К аккаунту")))
 
@@ -298,14 +299,15 @@ async def provider_servers(cb: CallbackQuery):
 async def _card(user_id: int, row: db.ServerRow) -> tuple[str, object]:
     acc = await db.get_account(user_id, row.account_id)
     provider = acc.provider if acc else ""
-    text = f"🖥 <b>Сервер {hd.quote(row.name)}</b>\n\n🌐 IP: <code>{row.ip}</code>\n"
+    text = (f"🖥 <b>Сервер {hd.quote(row.name)}</b>\n\n"
+            + (f"☁️ Провайдер: <b>{PROVIDER_NAMES[provider]}</b>\n" if provider in PROVIDER_NAMES else "")
+            + f"🌐 IP: <code>{row.ip}</code>\n👤 Логин: <code>root</code>\n")
     if row.admin_pass:
-        text += f"🔑 Пароль root: <code>{hd.quote(row.admin_pass)}</code>\n"
+        text += f"🔑 Пароль: <code>{hd.quote(row.admin_pass)}</code>\n"
     else:
         text += "🗝 Вход по SSH-ключу (пароль не задан)\n"
     text += (f"💻 SSH: <code>ssh root@{row.ip}</code>\n"
-             f"📍 Локация: {hd.quote(row.region)}"
-             f"{' · ' + PROVIDER_NAMES[provider] if provider in PROVIDER_NAMES else ''}\n"
+             f"📍 Локация: {hd.quote(row.region)}\n"
              f"🗓 Куплен: {row.created_at[:16]}")
     rows = []
     if provider == "hostvds":
@@ -391,7 +393,7 @@ async def do_delete(cb: CallbackQuery):
     await cb.message.edit_text(f"⏳ Удаляю <code>{row.ip}</code>…")
     await cb.answer()
     error = await _delete(cb.from_user.id, row)
-    text = (f"❌ <b>Не удалось удалить</b> <code>{row.ip}</code>\n\n<code>{hd.quote(error[:300])}</code>" if error
+    text = (f"❌ <b>Не удалось удалить</b> <code>{row.ip}</code>\n\n{hd.quote(humanize(error))}" if error
             else f"✅ Сервер <code>{row.ip}</code> удалён.")
     await cb.message.edit_text(text, reply_markup=kb(back("servers", "☁️ К серверам")))
 
@@ -431,5 +433,5 @@ async def do_delete_all(cb: CallbackQuery):
     failed = [(r, e) for r, e in zip(rows, errors) if e]
     text = f"✅ Удалено: <b>{len(rows) - len(failed)}</b> из {len(rows)}"
     if failed:
-        text += "\n\n" + "\n".join(f"❌ <code>{r.ip}</code>: {hd.quote(e[:100])}" for r, e in failed)
+        text += "\n\n" + "\n".join(f"❌ <code>{r.ip}</code>: {hd.quote(humanize(e))}" for r, e in failed)
     await cb.message.edit_text(text[:4000], reply_markup=kb(back("servers", "☁️ К серверам")))

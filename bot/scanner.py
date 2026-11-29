@@ -12,6 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
+from .errors import humanize
 from .providers import Flavor, ProviderError
 from .providers.base import prefix24
 
@@ -100,7 +101,7 @@ async def _probe(client, job: ScanJob) -> None:
         except Exception as e:
             job.leftovers.append(srv.id)
             log.exception("scan: could not delete %s", srv.id)
-            job.log.append(f"❗ не удалось удалить сервер {html.escape(srv.id)}: {html.escape(str(e))[:120]}")
+            job.log.append(f"❗ пробный сервер не удалился сразу — проверьте «☁️ Мои серверы» ({html.escape(humanize(str(e)))})")
 
 
 async def run_scan(client, job: ScanJob, on_progress: Callable[[ScanJob], Awaitable[None]]) -> ScanJob:
@@ -123,7 +124,9 @@ async def run_scan(client, job: ScanJob, on_progress: Callable[[ScanJob], Awaita
                         job.waiting = True
                         await asyncio.sleep(BUSY_WAIT)
                         continue
-                    job.log.append(f"⚠️ {html.escape(str(e))[:200]}")
+                    line = f"⚠️ {html.escape(humanize(str(e)))}"
+                    if line not in job.log[-3:]:
+                        job.log.append(line)
                     if _fatal(e):
                         job.error = str(e)
                     break

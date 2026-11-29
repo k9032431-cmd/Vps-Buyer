@@ -131,9 +131,9 @@ async def scenario():
         found_msgs = [t for t in texts if t.startswith("✅ <b>Рабочий сервер!</b>")]
         assert failed == [1], "a send failure was simulated"
         assert len(found_msgs) == 2 and "<code>95.182.87.5</code>" in found_msgs[0] and "(1/2)" in found_msgs[0]
-        assert "🔑 <code>pw0</code>" in found_msgs[0] and "<code>ssh root@95.182.87.5</code>" in found_msgs[0]
+        assert "🔑 Пароль: <code>pw0</code>" in found_msgs[0] and "<code>ssh root@95.182.87.5</code>" in found_msgs[0]
         summary = next(t for t in texts if "Итого куплено: 2" in t)
-        assert "🔑 <code>pw0</code>" in summary and "🔑 <code>pw1</code>" in summary, "every password in summary"
+        assert "🔑 Пароль: <code>pw0</code>" in summary and "🔑 Пароль: <code>pw1</code>" in summary, "every password in summary"
         assert [r.ip for r in await db.list_servers(UID)] == ["94.103.80.9", "95.182.87.5"]
 
         # "select all" + reset (state was cleared by the purchase)

@@ -16,6 +16,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
+from .errors import humanize
 from .providers import Flavor, ProviderError, Server
 
 HELD_PORTS_LIMIT = 200
@@ -182,7 +183,8 @@ async def _delete(client, job: PurchaseJob, server_id: str, ip: str | None = Non
     except Exception as e:
         logging.getLogger(__name__).exception("delete failed for %s", server_id)
         what = _code(ip) if ip else html.escape(server_id)
-        job.log.append(f"❗ {what} — не удалось удалить ({_err(e)[:150]}). Проверьте панель провайдера.")
+        job.log.append(f"❗ {what} — не удалось удалить сразу. Проверьте «☁️ Мои серверы» — лишний сервер "
+                       "там можно удалить кнопкой.")
         return False
 
 
@@ -202,7 +204,8 @@ def _subnet_full(r) -> bool:
 
 
 def _note_error(job: PurchaseJob, e: BaseException) -> None:
-    line = f"⚠️ {_err(e)}"
+    logging.getLogger(__name__).info("provider error: %s", e)
+    line = f"⚠️ {html.escape(humanize(str(e) or type(e).__name__))}"
     if line not in job.log[-4:] and not (_busy(e) and line in job.log):  # a limit error is said once
         job.log.append(line)
     if isinstance(e, ProviderError) and _fatal(e.status) and not _busy(e):
@@ -250,7 +253,7 @@ async def _hunt_ports(client, job: PurchaseJob, progress) -> list[tuple[str, str
             job.ports_checked += ok  # only IPs really seen
             fail_rounds = 0 if ok or skipped_full else fail_rounds + 1
             if not first and fail_rounds >= FAILED_ROUNDS_STOP:
-                job.log.append(f"⚠️ {_err(results[0])}")
+                job.log.append(f"⚠️ {html.escape(humanize(str(results[0])))}")
                 job.switch_reason = "IP без сервера перестали выдаваться — дальше подбираю через серверы"
                 return None
             if first and results and all(isinstance(r, BaseException) for r in results):
@@ -258,12 +261,12 @@ async def _hunt_ports(client, job: PurchaseJob, progress) -> list[tuple[str, str
                 job.switch_reason = (QUOTA_TEXT if reserve and quota else
                                      "Резервные IP недоступны для аккаунта" if reserve
                                      else "Быстрый подбор через порты недоступен") + " — подбираю через серверы"
-                job.log.append(f"⚠️ {_err(results[0])}")
+                job.log.append(f"⚠️ {html.escape(humanize(str(results[0])))}")
                 return None  # ports are not available for this account → buy servers instead
             refused = [r for r in results if isinstance(r, ProviderError) and _fatal(r.status)]
             if reserve and refused:
                 # usually the account's reserved IP quota (on Vultr deleted IPs still count for 24 h)
-                job.log.append(f"⚠️ {_err(refused[0])}")
+                job.log.append(f"⚠️ {html.escape(humanize(str(refused[0])))}")
                 job.switch_reason = QUOTA_TEXT + " — дальше подбираю через серверы"
                 await asyncio.gather(*(client.delete_port(job.region, p) for p, _ in good), return_exceptions=True)
                 good.clear()
@@ -577,7 +580,7 @@ async def _server_rounds(client, job: PurchaseJob, on_progress) -> None:
         failed_rounds = failed_rounds + 1 if failed and len(failed) == len(results) and not busy else 0
         if failed_rounds >= FAILED_ROUNDS_STOP:
             job.error = f"Провайдер не даёт создать сервер: {failed[-1]}"
-            job.log.append(f"❗ {_err(failed[-1])}")
+            job.log.append(f"❗ {html.escape(humanize(str(failed[-1])))}")
             break
         if job.at_limit and job.repeats >= REPEAT_STOP and not job.kept:
             job.error = ("Провайдер раз за разом выдаёт одни и те же IP, а лимит серверов аккаунта не даёт держать "

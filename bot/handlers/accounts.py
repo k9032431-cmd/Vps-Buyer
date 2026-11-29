@@ -211,7 +211,9 @@ async def _save(message: Message, state: FSMContext, username: str | None, secre
             info = await client.check()
     except Exception as e:
         await state.clear()
-        await wait.edit_text(f"❌ <b>Не удалось войти</b>\n\n<code>{hd.quote(str(e)[:500])}</code>\n\n"
+        from ..errors import detail, humanize
+        await wait.edit_text(f"❌ <b>Не удалось войти</b>\n\n{hd.quote(humanize(str(e)))}\n"
+                             f"<i>{hd.quote(detail(str(e)))}</i>\n\n"
                              "🔁 Проверьте данные и попробуйте ещё раз.",
                              reply_markup=kb([Btn(text="🔁 Заново", callback_data=f"acc:add:{provider}")],
                                              back("accounts")))

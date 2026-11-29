@@ -17,6 +17,7 @@ from .. import db, geo
 from ..buyer import PurchaseJob, run_purchase
 from ..scanner import ScanJob, run_scan
 from ..config import config
+from ..errors import detail, humanize
 from .. import notify, os_names, sshkey
 from ..providers import PROVIDER_NAMES, RESERVE_PROVIDERS, SCOUT_PROVIDERS, SSH_KEY_PROVIDERS, SUBNET_PROVIDERS, Flavor, IpPool, ProviderError
 from ..providers.base import normalize_ssh_key, prefix24, subnet_blocks
@@ -69,7 +70,7 @@ async def _client_for(cb_or_msg, state: FSMContext):
 
 
 async def _error(cb: CallbackQuery, e: Exception):
-    await cb.message.edit_text(f"❌ <b>Ошибка</b>\n\n<code>{hd.quote(str(e)[:500])}</code>",
+    await cb.message.edit_text(f"❌ <b>Не получилось</b>\n\n{error_text(str(e), is_admin(cb.from_user.id))}",
                                reply_markup=kb(back("buy", "🔁 Начать заново"), back("menu", "🏠 Главное меню")))
 
 
@@ -1276,16 +1277,34 @@ async def send_safe(bot: Bot, chat_id: int, text: str, **kwargs) -> bool:
     return False
 
 
-def server_card(ip: str, password: str | None, name: str = "", label: str = "", key_name: str = "") -> str:
-    lines = [f"🖥 <code>{ip}</code>"]
+def server_card(ip: str, password: str | None, name: str = "", label: str = "", key_name: str = "",
+                provider: str = "") -> str:
+    """What a user needs to use a server — no tariff details (CPU, RAM…)."""
+    lines = []
+    if provider:
+        lines.append(f"☁️ Провайдер: <b>{hd.quote(PROVIDER_NAMES.get(provider, provider))}</b>")
+    if label:
+        lines.append(f"📍 Локация: {hd.quote(label)}")
+    lines.append(f"🌐 IP: <code>{ip}</code>")
+    lines.append("👤 Логин: <code>root</code>")
+    if password:
+        lines.append(f"🔑 Пароль: <code>{hd.quote(password)}</code>")
     if key_name:
         lines.append(f"🗝 Вход по SSH-ключу «{hd.quote(key_name)}»")
-    if password:
-        lines.append(f"🔑 <code>{hd.quote(password)}</code>")
-    lines.append(f"💻 <code>ssh root@{ip}</code>")
-    if name or label:
-        lines.append(f"🏷 {hd.quote(name)}{' · ' + hd.quote(label) if label else ''}")
+    lines.append(f"💻 SSH: <code>ssh root@{ip}</code>")
+    lines.append(f"🗓 Куплен: {time.strftime('%d.%m.%Y %H:%M')}")
+    if name:
+        lines.append(f"🏷 Имя: <code>{hd.quote(name)}</code>")
     return "\n".join(lines)
+
+
+def error_text(raw: str, admin: bool) -> str:
+    """A provider error in plain words; the admin also sees the provider's own short message."""
+    text = hd.quote(humanize(raw))
+    extra = detail(raw)
+    if admin and extra and extra.lower() not in text.lower():
+        text += f"\n<i>{hd.quote(extra)}</i>"
+    return text
 
 
 @router.callback_query(F.data == "buy:go")
@@ -1355,7 +1374,8 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
                 log.exception("saving server %s failed", server.id)
             head = "✅ <b>Рабочий сервер!</b>" if job.check_url else "🎉 <b>Нашёлся IP!</b>"
             await send_safe(bot, uid, f"{head}  ({len(job.kept)}/{job.count})\n\n"
-                            + server_card(server.ipv4[0], server.admin_pass, server.name, label, job.ssh_key_name)
+                            + server_card(server.ipv4[0], server.admin_pass, server.name, label, job.ssh_key_name,
+                                          acc.provider)
                             + ("\n✅ Проверка пройдена" if job.check_url else "")
                             + ("\n\n⏱ Ключ начнёт работать примерно через минуту после запуска." if job.ssh_key
                                else "\n\n⏱ Пароль начнёт работать примерно через минуту после запуска."
@@ -1387,11 +1407,12 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
 
     # Final summary always repeats IP + password of every server.
     if job.kept:
-        cards = "\n\n".join(server_card(srv.ipv4[0], srv.admin_pass, key_name=job.ssh_key_name) for srv in job.kept)
+        cards = "\n\n".join(server_card(srv.ipv4[0], srv.admin_pass, srv.name, label, job.ssh_key_name, acc.provider)
+                              for srv in job.kept)
         await send_safe(bot, uid, f"📦 <b>Итого куплено: {len(job.kept)}</b>\n\n{cards}\n\n"
                         "💡 Нажмите на IP или пароль, чтобы скопировать. Всё сохранено в «☁️ Мои серверы».")
     reason = ("⛔ остановлено вами" if job.cancelled else
-              f"❗ ошибка: {hd.quote(job.error)}" if job.error else
+              f"❗ {error_text(job.error, not job.hide_prefixes)}" if job.error else
               "🔁 достигнут лимит попыток" if len(job.kept) < job.count else None)
     if reason:
         await send_safe(bot, uid, f"⚠️ <b>Куплено {len(job.kept)} из {job.count}</b>\n{reason}")
