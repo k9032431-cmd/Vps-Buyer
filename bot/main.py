@@ -6,7 +6,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 
-from . import db, updater
+from . import db, monitor, updater
 from .config import config
 from .handlers import access, accounts, buy, menu, servers, update
 
@@ -37,7 +37,9 @@ async def main() -> None:
         except Exception:
             log.exception("update notify failed")
 
+    watcher = asyncio.create_task(monitor.run(bot))  # checks bought servers every minute
     await dp.start_polling(bot)
+    watcher.cancel()
 
     if "update_id" in update.RESTART:
         # Confirm the "update" button press to Telegram so it is not delivered again after restart.

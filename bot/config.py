@@ -49,6 +49,11 @@ class Config:
     # "Only working" purchase: the page the bot opens from each new server over SSH
     check_url: str = os.getenv("CHECK_URL", "https://turkmenistanairlines.tm/")
     check_ssh_timeout: int = int(os.getenv("CHECK_SSH_TIMEOUT", "300"))
+    # Watching bought servers: every N seconds (0 = off), how many at once, failed checks in a row = blocked
+    monitor_every: int = int(os.getenv("MONITOR_EVERY", "60"))
+    monitor_parallel: int = int(os.getenv("MONITOR_PARALLEL", "5"))
+    monitor_fails: int = int(os.getenv("MONITOR_FAILS", "2"))
+    monitor_grace: int = int(os.getenv("MONITOR_GRACE", "600"))  # fresh servers: not checked yet
     # Selectel IP scouting: max servers per run and how many exist at once (1 = strictly one by one).
     scan_max: int = int(os.getenv("SCAN_MAX", "200"))
     scan_parallel: int = int(os.getenv("SCAN_PARALLEL", "1"))

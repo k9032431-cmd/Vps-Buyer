@@ -78,6 +78,12 @@ CREATE TABLE IF NOT EXISTS visitors (    -- everyone who ever wrote to the bot (
     first_seen TEXT DEFAULT CURRENT_TIMESTAMP,
     blocked INTEGER NOT NULL DEFAULT 0  -- the person blocked the bot: no more broadcasts
 );
+CREATE TABLE IF NOT EXISTS monitor (      -- watching bought servers: blocked ones are not checked again
+    server_row INTEGER PRIMARY KEY,       -- servers.id
+    state TEXT NOT NULL DEFAULT 'watch',  -- watch | blocked
+    fails INTEGER NOT NULL DEFAULT 0,     -- failed checks in a row
+    checked_at TEXT
+);
 CREATE TABLE IF NOT EXISTS presets (     -- subnets the admin chose for everyone, per provider + location
     provider TEXT NOT NULL,
     region TEXT NOT NULL,
@@ -426,3 +432,32 @@ async def reset_check_stats(provider: str, region: str, only_failed: bool = True
             cur = await db.execute("DELETE FROM check_blocks WHERE provider=? AND region=?", (provider, region))
         await db.commit()
         return cur.rowcount
+
+
+# ---------- watching bought servers ----------
+async def servers_to_watch(grace_seconds: int) -> list[tuple[int, int, str, "ServerRow"]]:
+    """(user_id, fails, provider, server) of every saved server that is not blocked and old enough."""
+    async with aiosqlite.connect(config.db_path) as db:
+        rows = await (await db.execute(
+            f"SELECT s.user_id, COALESCE(m.fails, 0), a.provider, {', '.join('s.' + c.strip() for c in _SERVER_COLS.split(','))} "
+            "FROM servers s LEFT JOIN monitor m ON m.server_row = s.id LEFT JOIN accounts a ON a.id = s.account_id "
+            "WHERE COALESCE(m.state, 'watch') = 'watch' "
+            "AND (julianday('now') - julianday(s.created_at)) * 86400 >= ?", (grace_seconds,))).fetchall()
+    return [(r[0], r[1], r[2] or "", _server(r[3:])) for r in rows]
+
+
+async def set_watch(server_row: int, state: str, fails: int) -> None:
+    async with aiosqlite.connect(config.db_path) as db:
+        await db.execute(
+            "INSERT INTO monitor (server_row, state, fails, checked_at) VALUES (?,?,?,CURRENT_TIMESTAMP) "
+            "ON CONFLICT(server_row) DO UPDATE SET state=excluded.state, fails=excluded.fails, "
+            "checked_at=CURRENT_TIMESTAMP", (server_row, state, fails))
+        await db.commit()
+
+
+async def blocked_servers(user_id: int) -> set[int]:
+    async with aiosqlite.connect(config.db_path) as db:
+        rows = await (await db.execute(
+            "SELECT m.server_row FROM monitor m JOIN servers s ON s.id = m.server_row "
+            "WHERE s.user_id=? AND m.state='blocked'", (user_id,))).fetchall()
+    return {r[0] for r in rows}

@@ -138,6 +138,7 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
     live = await _live(uid, acc) if reload or (uid, acc.id) not in LIVE else LIVE[(uid, acc.id)]
     rows = [r for r in await db.list_servers(uid, limit=1000) if r.account_id == acc.id]
     by_id = {r.server_id: r for r in rows}
+    blocked = await db.blocked_servers(uid)
     title = f"☁️ <b>{_name(acc.provider)}</b> · 👤 {hd.quote(acc.username)}\n"
     buttons = []
     if live is None:
@@ -150,7 +151,7 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
         for i, s in enumerate(live):
             row = by_id.get(s.id)
             ip = s.ipv4[0] if s.ipv4 else "без IP"
-            mark = "🤖" if row else "🧹" if _leftover(s, set(by_id)) else "🖥"
+            mark = ("🚫" if row and row.id in blocked else "🤖") if row else "🧹" if _leftover(s, set(by_id)) else "🖥"
             lines.append(f"{mark} <code>{ip}</code>  ·  📍 {hd.quote(s.region or '?')}{_status(s)}")
             buttons.append([Btn(text=f"{mark} {ip}  ·  📍 {s.region}"[:60],
                                 callback_data=f"srv:{row.id}" if row else f"srv:x:{acc.id}:{i}")])
@@ -164,6 +165,8 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
         legend = []
         if any(by_id.get(s.id) for s in live):
             legend.append("🤖 — куплен ботом (есть пароль)")
+        if any(by_id.get(s.id) and by_id[s.id].id in blocked for s in live):
+            legend.append("🚫 — IP заблокирован (бот больше не проверяет)")
         if any(_leftover(s, set(by_id)) for s in live):
             legend.append("🧹 — пробный сервер бота, который остался (можно удалить)")
         if any(not by_id.get(s.id) and not _leftover(s, set(by_id)) for s in live):
@@ -309,6 +312,8 @@ async def _card(user_id: int, row: db.ServerRow) -> tuple[str, object]:
     text += (f"💻 SSH: <code>ssh root@{row.ip}</code>\n"
              f"📍 Локация: {hd.quote(row.region)}\n"
              f"🗓 Куплен: {row.created_at[:16]}")
+    if row.id in await db.blocked_servers(user_id):
+        text += "\n\n🚫 <b>IP заблокирован</b> — бот больше не проверяет этот сервер."
     rows = []
     if provider == "hostvds":
         text += ("\n\n🛠 <i>Не пускает по SSH? «Восстановить доступ» откроет файрвол и переустановит систему "
@@ -317,6 +322,16 @@ async def _card(user_id: int, row: db.ServerRow) -> tuple[str, object]:
     rows.append([Btn(text="🗑 Удалить сервер", callback_data=f"srv:del:{row.id}")])
     rows.append(back(f"srv:a:{acc.id}" if acc else f"srv:p:{OTHER}", "⬅️ К аккаунту" if acc else "⬅️ Назад"))
     return text, kb(*rows)
+
+
+@router.callback_query(F.data.regexp(r"^mon:keep:\d+$"))
+async def keep_blocked(cb: CallbackQuery):
+    """A blocked server stays; the bot does not check it any more."""
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await cb.answer("👌 Оставлен — бот больше не проверяет этот сервер", show_alert=True)
 
 
 @router.callback_query(F.data.regexp(r"^srv:\d+$"))
