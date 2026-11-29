@@ -574,6 +574,8 @@ async def render_subnet_screen(msg: Message, state: FSMContext, edit: bool):
             groups.setdefault(_group(p["prefix"]), []).append(i)
         hits = {g: sum(pools[i].get("hits", 0) for i in idx) for g, idx in groups.items()}
         works = {g: sum(pools[i].get("passed", 0) for i in idx) for g, idx in groups.items()}
+        mine = _custom_blocks(custom)
+        own = {g: sum(1 for i in idx if _pool_block(pools[i]["prefix"]) in mine) for g, idx in groups.items()}
         # 🟢 passed the check before, then subnets this datacenter has issued, then the rest
         groups = dict(sorted(groups.items(), key=lambda kv: (-works[kv[0]], -hits[kv[0]])))
         text = (f"🌐 <b>Шаг 3.</b> Выберите подсети\n"
@@ -582,15 +584,18 @@ async def render_subnet_screen(msg: Message, state: FSMContext, edit: bool):
         lines = []
         for g, idx in groups.items():
             picked = sum(1 for i in idx if i in selected)
-            lines.append(f"{'✅' if picked else '🟢' if works[g] else '▫️'} <code>{g}.#.#</code> — "
+            lines.append(f"{'✅' if picked else '✏️' if own[g] else '🟢' if works[g] else '▫️'} <code>{g}.#.#</code> — "
                          f"{len(idx)} {_plural_subnets(len(idx))}"
                          + (f", 🟢 рабочих {works[g]}" if works[g] else "")
-                         + (f", выбрано {picked}" if picked else ""))
+                         + (f", выбрано {picked}" if picked else "")
+                         + (f", ✏️ свои в {own[g]}" if own[g] else ""))
         text += _fit(lines, 3000)
         text += "\n\n💡 Откройте группу и отметьте подсети с нужной маской — бот купит сервер с IP из любой из них."
         if any(works.values()):
             text += "\n🟢 — здесь уже находились рабочие серверы: выбирайте их, так быстрее."
-        buttons = [Btn(text=f"{'✅ ' if any(i in selected for i in idx) else '🟢 ' if works[g] else ''}"
+        if any(own.values()):
+            text += "\n✏️ — внутри есть ваши подсети (поиск идёт только по ним, а не по всей /24)."
+        buttons = [Btn(text=f"{'✅ ' if any(i in selected for i in idx) else '✏️ ' if own[g] else '🟢 ' if works[g] else ''}"
                             f"{g}.#.# · {len(idx)}", callback_data=f"buy:ipg:{g}") for g, idx in list(groups.items())[:80]]
         rows = grid(buttons, 2)
         if any(works.values()):
@@ -602,12 +607,18 @@ async def render_subnet_screen(msg: Message, state: FSMContext, edit: bool):
                      Btn(text="🔄 Сбросить", callback_data="buy:ipclr")])
     else:
         idx = [i for i, p in enumerate(pools) if _group(p["prefix"]) == group]
+        mine = _custom_blocks(custom)
+
+        def mark(i):
+            if i in selected:
+                return "✅"
+            return "✏️" if _pool_block(pools[i]["prefix"]) in mine else _work_mark(pools[i]) or "▫️"
         text = (f"🌐 <b>Подсети {group}.#.#</b> · {len(idx)}\n📍 {hd.quote(data['region_label'])}\n\n"
-                + _fit([f"{'✅' if i in selected else _work_mark(pools[i]) or '▫️'} "
+                + _fit([f"{mark(i)} "
                         f"<code>{pools[i]['prefix']}</code> · {_blocks(pools[i]['prefix'])} бл."
                         + _work_note(pools[i])
                         for i in idx], 3000))
-        buttons = [Btn(text=f"{'✅ ' if i in selected else (_work_mark(pools[i]) + ' ').lstrip()}{pools[i]['prefix']}",
+        buttons = [Btn(text=f"{(mark(i) + ' ') if mark(i) != '▫️' else ''}{pools[i]['prefix']}",
                        callback_data=f"buy:ipt:{i}") for i in idx[:80]]
         rows = grid(buttons, 2)
         if len(idx) > len(buttons):
@@ -662,7 +673,9 @@ async def render_ip_screen(msg: Message, state: FSMContext, edit: bool):
     text = (f"🌐 <b>Шаг 3.</b> Какие IP искать?\n"
             f"📍 {hd.quote(data['region_label'])} · блоков: <b>{len(pools)}</b>\n\n")
     if pools:
-        text += "\n".join(f"{'✅' if i in selected else _work_mark(p) or '▫️'} <code>{p['prefix']}.0/24</code>"
+        mine = _custom_blocks(custom)
+        text += "\n".join(f"{'✅' if i in selected else '✏️' if p['prefix'] in mine else _work_mark(p) or '▫️'} "
+                          f"<code>{p['prefix']}.0/24</code>"
                           + (f" · свободно {p['free']}" if p.get("free") else "")
                           + (f" · выпадал {p['hits']}×" if p.get("hits") else "") + _work_note(p)
                           for i, p in enumerate(pools[:150]))
@@ -755,6 +768,35 @@ def show_prefix(prefix: str) -> str:
     return ".".join(parts + ["0"] * (4 - len(parts))) + f"/{8 * len(parts)}" if len(parts) < 4 else prefix
 
 
+def _net_key(prefix: str) -> str:
+    """One spelling for a subnet: "95.182.87" and "95.182.87.0/24" are the same."""
+    try:
+        return str(ipaddress.ip_network(show_prefix(prefix), strict=False))
+    except ValueError:
+        return prefix
+
+
+def _custom_blocks(custom: list[str]) -> set[str]:
+    """/24 blocks ("a.b.c") that hold a hand-added subnet — marked ✏️ in the list."""
+    blocks = set()
+    for c in custom:
+        try:
+            net = ipaddress.ip_network(show_prefix(c), strict=False)
+        except ValueError:
+            continue
+        if net.version != 4:
+            continue
+        if net.prefixlen >= 24:
+            blocks.add(str(net.network_address).rsplit(".", 1)[0])
+        elif net.prefixlen >= 16:
+            blocks.update(str(sub.network_address).rsplit(".", 1)[0] for sub in net.subnets(new_prefix=24))
+    return blocks
+
+
+def _pool_block(prefix: str) -> str:
+    return prefix.split("/")[0].rsplit(".", 1)[0] if "/" in prefix else prefix
+
+
 def _custom_note(custom: list[str]) -> str:
     """Hand-added subnets on the picker: a count and the first few (lists can be thousands long)."""
     if not custom:
@@ -840,21 +882,24 @@ async def custom_prefix_set(message: Message, state: FSMContext, bot: Bot):
                              "<code>5.9.3.32/28</code>", reply_markup=CUSTOM_DONE)
         return
     data = await state.get_data()
-    pool_index = {p["prefix"]: i for i, p in enumerate(data["pools"])}
+    pool_index = {_net_key(p["prefix"]): i for i, p in enumerate(data["pools"])}
     selected, custom = set(data.get("selected", [])), list(data.get("custom", []))
     known = set(custom)
-    added = 0
+    added = ticked = 0
     for prefix in parsed:
-        if prefix in pool_index and pool_index[prefix] < MAX_IP_BUTTONS:
-            selected.add(pool_index[prefix])        # it's a listed block → just tick it
+        i = pool_index.get(_net_key(prefix))
+        if i is not None:
+            selected.add(i)        # it's a listed subnet → just tick it
             added += 1
+            ticked += 1
         elif prefix not in known:
             custom.append(prefix)
             known.add(prefix)
             added += 1
     await state.update_data(selected=sorted(selected), custom=custom)
     # stay here: a long list comes in several messages
-    await message.answer(f"✅ Добавлено: <b>{added}</b> · всего своих: <b>{len(custom)}</b>"
+    await message.answer(f"✅ Добавлено: <b>{added}</b>" + (f" (отмечено в списке: <b>{ticked}</b>)" if ticked else "")
+                         + f" · всего своих: <b>{len(custom)}</b>"
                          + (f"\n⚠️ Пропущено непонятных строк: {skipped}" if skipped else "")
                          + "\n\n📎 Отправьте ещё или нажмите «✅ Готово».", reply_markup=CUSTOM_DONE)
 

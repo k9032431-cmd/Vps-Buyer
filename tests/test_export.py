@@ -117,6 +117,36 @@ async def custom_list():
     assert len(data["prefixes"]) == 252 and "5.9.3.32/28" in data["prefixes"]
 
 
+async def marks_scenario():
+    """Own subnets that are in the provider's list get ticked (anywhere in it); smaller ones mark their /24."""
+    from datetime import datetime
+    from aiogram.types import Chat, Message, Update, User
+    s = FakeSession()
+    bot = Bot("1:x", session=s)
+    dp = Dispatcher()
+    for r in (menu.router, accounts.router, servers.router, buy.router, update.router):
+        r._parent_router = None
+    dp.include_routers(menu.router, accounts.router, servers.router, buy.router, update.router)
+    ctx = dp.fsm.get_context(bot, UID, UID)
+    pools = [{"prefix": f"5.9.{i}.0/24", "cidrs": []} for i in range(200)]
+    await ctx.set_data({"provider": "hetzner", "region": "fsn1", "region_label": "fsn1", "account_id": 1,
+                        "pools": pools, "selected": [], "custom": [], "is_admin": True})
+    await dp.feed_update(bot, cb_update(1, "buy:ip:custom"))
+    user = User(id=UID, is_bot=False, first_name="A")
+    await dp.feed_update(bot, Update(update_id=2, message=Message(
+        message_id=2, date=datetime.now(), chat=Chat(id=UID, type="private"), from_user=user,
+        text="5.9.150.0/24\n5.9.3.32/28\n5.9.7.0/24\n9.9.9.0/24")))
+    assert "отмечено в списке: <b>2</b>" in s.texts()[-1] and "всего своих: <b>2</b>" in s.texts()[-1]
+    data = await ctx.get_data()
+    assert data["selected"] == [7, 150] and data["custom"] == ["5.9.3.32/28", "9.9.9.0/24"]
+    await dp.feed_update(bot, cb_update(3, "buy:ipback"))
+    groups = s.texts()[-1]
+    assert "✅ <code>5.9.#.#</code>" in groups and "✏️ свои в 1" in groups, groups
+    await dp.feed_update(bot, cb_update(4, "buy:ipg:5.9"))
+    sub = s.texts()[-1]
+    assert "✏️ <code>5.9.3.0/24</code>" in sub and "✅ <code>5.9.7.0/24</code>" in sub
+
+
 def test_export():
     # whole known subnets, /24 for blocks learned from single IPs, CIDRs as they are, overlaps merged
     pools = [{"prefix": "185.190.52", "cidrs": ["185.190.52.0/22"]}, {"prefix": "185.190.53", "cidrs": ["185.190.52.0/22"]},
@@ -148,6 +178,7 @@ def test_export():
     asyncio.run(port_policy())
     asyncio.run(handler())
     asyncio.run(custom_list())
+    asyncio.run(marks_scenario())
 
 
 if __name__ == "__main__":
