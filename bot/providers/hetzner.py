@@ -33,6 +33,9 @@ class HetznerClient:
         self._session: aiohttp.ClientSession | None = None
         self._locations: dict[str, dict] | None = None
         self._keys: dict[str, int] = {}
+        self._dcs: list[dict] | None = None
+        self._type_ids: dict[str, int] | None = None
+        self.wanted_flavor: Flavor | None = None  # set by the purchase: Primary IPs go where it is sold
 
     async def __aenter__(self):
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
@@ -103,12 +106,28 @@ class HetznerClient:
         return [IpPool(c, None, [c]) for c in nets]
 
     # ---------- types / images ----------
+    async def _datacenters(self) -> list[dict]:
+        if self._dcs is None:
+            try:
+                self._dcs = await self._all("/datacenters", "datacenters")
+            except ProviderError:
+                self._dcs = []
+        return self._dcs
+
+    async def _dc_for(self, region: str, type_name: str) -> str | None:
+        """A datacenter of the location where this server type can be ordered now."""
+        if self._type_ids is None:
+            self._type_ids = {t["name"]: t.get("id") for t in await self._all("/server_types", "server_types")}
+        tid = self._type_ids.get(type_name)
+        for dc in await self._datacenters():
+            if (dc.get("location") or {}).get("name") == region and \
+                    tid in ((dc.get("server_types") or {}).get("available") or []):
+                return dc["name"]
+        return None
+
     async def _available_types(self, region: str) -> set[int] | None:
         """Server type ids that can be ordered in this location now (a price alone does not mean that)."""
-        try:
-            dcs = await self._all("/datacenters", "datacenters")
-        except ProviderError:
-            return None
+        dcs = await self._datacenters()
         ids = set()
         for dc in dcs:
             if (dc.get("location") or {}).get("name") == region:
@@ -142,9 +161,21 @@ class HetznerClient:
 
     # ---------- Primary IPs (fast mode) ----------
     async def create_port(self, region: str, network_id: str | None, subnet_id: str | None) -> tuple[str, str]:
-        data = await self._request("POST", "/primary_ips", {
-            "name": f"vps-buyer-{secrets.token_hex(5)}", "type": "ipv4", "location": region,
-            "assignee_type": "server", "auto_delete": True})
+        body = {"name": f"vps-buyer-{secrets.token_hex(5)}", "type": "ipv4", "location": region,
+                "assignee_type": "server", "auto_delete": True}
+        # a Primary IP belongs to one datacenter and its server must be there: take it where the tariff is sold
+        dc = await self._dc_for(region, self.wanted_flavor.id) if self.wanted_flavor else None
+        if dc:
+            body.pop("location")
+            body["datacenter"] = dc
+        try:
+            data = await self._request("POST", "/primary_ips", body)
+        except ProviderError as e:
+            if not dc or e.status not in (400, 422):
+                raise
+            body.pop("datacenter")
+            body["location"] = region
+            data = await self._request("POST", "/primary_ips", body)
         ip = data["primary_ip"]
         return str(ip["id"]), ip["ip"]
 
@@ -189,6 +220,18 @@ class HetznerClient:
                 "location": region, "start_after_create": True,
                 "public_net": {"enable_ipv4": True, "enable_ipv6": False,
                                **({"ipv4": int(port_id)} if port_id else {})}}
+        # the server goes where its Primary IP is, or to a datacenter of the location that sells the tariff
+        dc = None
+        if port_id:
+            try:
+                pip = (await self._request("GET", f"/primary_ips/{port_id}"))["primary_ip"]
+                dc = (pip.get("datacenter") or {}).get("name")
+            except (ProviderError, KeyError):
+                dc = None
+        dc = dc or await self._dc_for(region, flavor.id)
+        if dc:
+            body.pop("location")
+            body["datacenter"] = dc
         ids = [i for i in [await self._key_id(k) for k in keys] if i]
         if ids:
             body["ssh_keys"] = ids

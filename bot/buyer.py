@@ -481,6 +481,8 @@ def _all_chosen_bad(job: PurchaseJob) -> bool:
 
 async def run_purchase(client, job: PurchaseJob,
                        on_progress: Callable[[PurchaseJob], Awaitable[None]]) -> PurchaseJob:
+    if hasattr(client, "wanted_flavor") and job.flavor:
+        client.wanted_flavor = job.flavor  # Hetzner: take IPs in a datacenter that sells this tariff
     if _all_chosen_bad(job):
         job.error = ("В этой локации сейчас нет рабочих IP — выберите другую локацию или напишите админу."
                      if job.hide_prefixes else

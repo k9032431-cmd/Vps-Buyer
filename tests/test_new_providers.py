@@ -48,7 +48,8 @@ def hetzner_app(ips):
         {"name": "ash", "city": "Ashburn, VA", "country": "US"}]}))
     price = lambda loc: {"location": loc, "price_hourly": {"gross": "0.0063"}, "price_monthly": {"gross": "3.9500"}}
     a.router.add_get("/v1/datacenters", lambda r: ok({"datacenters": [
-        {"name": "fsn1-dc14", "location": {"name": "fsn1"}, "server_types": {"available": [1, 2]}},
+        {"name": "fsn1-dc14", "location": {"name": "fsn1"}, "server_types": {"available": [2]}},   # no cx22 here
+        {"name": "fsn1-dc15", "location": {"name": "fsn1"}, "server_types": {"available": [1, 2]}},
         {"name": "hel1-dc2", "location": {"name": "hel1"}, "server_types": {"available": [1]}}],
         "meta": {"pagination": {"next_page": None}}}))
     a.router.add_get("/v1/server_types", lambda r: ok({"server_types": [
@@ -68,8 +69,11 @@ def hetzner_app(ips):
             assert (b["type"], b["assignee_type"], b["auto_delete"]) == ("ipv4", "server", True), b
             pid = 500 + len(st["primary"])
             st["primary"][pid] = next(ips)
+            st.setdefault("pip_dc", {})[pid] = b.get("datacenter") or "fsn1-dc14"  # Hetzner picks one otherwise
             return ok({"primary_ip": {"id": pid, "ip": st["primary"][pid]}}, 201)
     a.router.add_post("/v1/primary_ips", primary)
+    a.router.add_get("/v1/primary_ips/{id}", lambda r: ok({"primary_ip": {
+        "id": int(r.match_info["id"]), "datacenter": {"name": st["pip_dc"][int(r.match_info["id"])]}}}))
 
     async def del_primary(req):
         st["deleted_ips"].append(int(req.match_info["id"]))
@@ -86,6 +90,11 @@ def hetzner_app(ips):
 
     async def servers(req):
         b = await req.json()
+        pid = b["public_net"].get("ipv4")
+        dc = b.get("datacenter")
+        if (pid and dc != st["pip_dc"][pid]) or (b["server_type"] == "cx22" and dc == "fsn1-dc14") \
+                or (not dc and b["server_type"] == "cx22"):
+            return ok({"error": {"code": "invalid_input", "message": "unsupported location for server type"}}, 422)
         st["created"].append(b)
         sid = 9000 + len(st["servers"])
         st["servers"][sid] = st["primary"].get(b["public_net"].get("ipv4"), "1.1.1.1")
@@ -126,6 +135,8 @@ async def hetzner_scenario():
         assert job.mode == "ports" and [k.ipv4[0] for k in job.kept] == ["116.202.9.9", "116.202.10.10"]
         assert set(st["deleted_ips"]) == set(st["primary"]) - {501, 503}, "every unused Primary IP is released"
         assert len(st["created"]) == 2 and [b["public_net"]["ipv4"] for b in st["created"]] == [501, 503]
+        assert all(st["pip_dc"][p] == "fsn1-dc15" for p in st["primary"]), "IPs taken where cx22 is sold"
+        assert [b["datacenter"] for b in st["created"]] == ["fsn1-dc15", "fsn1-dc15"] and "location" not in st["created"][0]
         b = st["created"][0]
         assert "chpasswd" in b["user_data"] and job.kept[0].admin_pass, "password set by us on first boot"
         # scouting = Primary IPs only
