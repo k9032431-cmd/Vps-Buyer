@@ -56,7 +56,7 @@ def hetzner_app(ips):
         {"id": 1, "name": "cx22", "cores": 2, "memory": 4.0, "disk": 40, "deprecated": False, "prices": [price("fsn1"), price("hel1")]},
         {"id": 2, "name": "cax11", "cores": 2, "memory": 4.0, "disk": 40, "deprecated": False, "prices": [price("fsn1")]},
         {"id": 3, "name": "cpx11", "cores": 2, "memory": 2.0, "disk": 40, "deprecated": False,
-         "prices": [price("fsn1")]}],  # priced but not orderable in fsn1 now
+         "prices": [price("fsn1")]}],  # priced but not orderable in fsn1 now (old datacenters API)
         "meta": {"pagination": {"next_page": None}}}))
     a.router.add_get("/v1/images", lambda r: ok({"images": [
         {"id": 67794396, "name": "ubuntu-24.04", "description": "Ubuntu 24.04", "architecture": "x86"},

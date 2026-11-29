@@ -8,6 +8,7 @@ cheaper than buying servers. The root password comes back in the create response
 import asyncio
 import secrets
 import time
+from datetime import datetime, timezone
 
 import aiohttp
 
@@ -134,12 +135,37 @@ class HetznerClient:
                 ids |= set((dc.get("server_types") or {}).get("available") or [])
         return ids or None
 
+    @staticmethod
+    def _sold_in(t: dict, region: str) -> bool | None:
+        """Per-location availability (server_types[].locations[], the API since 2025): True / False, or None
+        when the API does not say (older shape)."""
+        locs = t.get("locations")
+        if not isinstance(locs, list):
+            return None
+        loc = next((l for l in locs if (l.get("name") or (l.get("location") or {}).get("name")) == region), None)
+        if loc is None:
+            return False
+        if loc.get("available") is False:
+            return False
+        dep = loc.get("deprecation")
+        if dep:  # announced: still orderable until unavailable_after
+            until = dep.get("unavailable_after") if isinstance(dep, dict) else None
+            try:
+                return bool(until) and datetime.fromisoformat(until.replace("Z", "+00:00")) > datetime.now(timezone.utc)
+            except ValueError:
+                return False
+        return True
+
     async def list_flavors(self, region: str) -> list[Flavor]:
         flavors = []
-        available = await self._available_types(region)
-        for t in await self._all("/server_types", "server_types"):
+        types = await self._all("/server_types", "server_types")
+        per_location = any(isinstance(t.get("locations"), list) for t in types)
+        available = None if per_location else await self._available_types(region)
+        for t in types:
             price = next((p for p in t.get("prices", []) if p["location"] == region), None)
-            if not price or t.get("deprecated") or (available is not None and t.get("id") not in available):
+            sold = self._sold_in(t, region)
+            if not price or sold is False or (sold is None and (t.get("deprecated") or t.get("deprecation")
+                                                                or (available is not None and t.get("id") not in available))):
                 continue
             month = float(price["price_monthly"]["gross"])
             hour = float(price["price_hourly"]["gross"])
@@ -241,7 +267,13 @@ class HetznerClient:
                                ssh_key_script(keys) if keys and not ids else None)
         if password or (keys and not ids):
             body["user_data"] = script
-        data = await self._request("POST", "/servers", body)
+        try:
+            data = await self._request("POST", "/servers", body)
+        except ProviderError as e:
+            if "unsupported location" in str(e):
+                raise ProviderError(f"Тариф {flavor.id} сейчас не продаётся в {region} — выберите другой тариф "
+                                    f"({e})", e.status) from e
+            raise
         srv = self._server(data["server"])
         srv.admin_pass = password
         return srv
