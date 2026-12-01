@@ -944,7 +944,8 @@ async def ask_count(message: Message, state: FSMContext, edit: bool = False):
     data = await state.get_data()
     text = (f"🔢 <b>Шаг {_step(data, 'count')}.</b> Сколько серверов нужно?\n\n"
             f"🎯 Ищем: {_wanted(data['prefixes'], not data.get('is_admin', True))}\n"
-            + ("✅ Только рабочие — каждый сервер проверяется\n" if config.check_url else "")
+            + ("✅ Только рабочие — каждый сервер проверяется (выключается на последнем шаге)\n"
+               if config.check_url else "")
             + "\n💡 Нажмите кнопку или отправьте число.")
     buttons = [Btn(text=str(n), callback_data=f"buy:cnt:{n}") for n in (1, 2, 3, 5, 10)]
     markup = kb(buttons, back("buy", "❌ Отмена"))
@@ -1217,8 +1218,12 @@ async def render_confirm(msg: Message, state: FSMContext, edit: bool):
     elif data["provider"] in RESERVE_PROVIDERS and data["prefixes"]:
         lines.append("⚡ <b>Сначала только IP:</b> бот берёт резервные IP без серверов и покупает сервер "
                      "только на IP из выбранных подсетей — лимит серверов почти не тратится.")
-    lines.append("✅ Только рабочие: каждый подходящий сервер проверяется, не прошедшие проверку удаляются.\n"
-                 if config.check_url else "")
+    check = bool(config.check_url) and not data.get("no_check")
+    if config.check_url:
+        lines.append("✅ <b>Только рабочие:</b> каждый подходящий сервер проверяется, не прошедшие проверку "
+                     "удаляются.\n" if check else
+                     "⬜ <b>Без проверки:</b> первый сервер с подходящим IP сразу ваш — быстрее, но он может "
+                     "оказаться нерабочим.\n")
     lines.append((f"💸 Серверы с чужим IP удаляются сразу ({_attempts_text()}). " if data["prefixes"]
                   else f"💸 Подбор {_attempts_text()}. ")
                  + "Каждое создание может стоить денег — остановить можно кнопкой ⛔.")
@@ -1227,7 +1232,10 @@ async def render_confirm(msg: Message, state: FSMContext, edit: bool):
                  "быстрее найдётся рабочий (и тем больше пробных серверов за раз).")
     text = "\n".join(lines)
     speed = [Btn(text=f"{'✅ ' if n == par else ''}⚡{n}", callback_data=f"buy:par:{n}") for n in SPEEDS]
-    await _send(msg, text, kb(speed, [Btn(text="🚀 Купить", callback_data="buy:go")], back("buy", "❌ Отмена")), edit)
+    rows = [speed]
+    if config.check_url:
+        rows.append([Btn(text="✅ Только рабочие" if check else "⬜ Без проверки", callback_data="buy:chk")])
+    await _send(msg, text, kb(*rows, [Btn(text="🚀 Купить", callback_data="buy:go")], back("buy", "❌ Отмена")), edit)
 
 
 SPEEDS = (1, 3, 5, 10)
@@ -1235,6 +1243,19 @@ SPEEDS = (1, 3, 5, 10)
 
 def _plural_servers(n: int) -> str:
     return "сервер" if n % 10 == 1 and n % 100 != 11 else "сервера" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "серверов"
+
+
+@router.callback_query(F.data == "buy:chk")
+async def toggle_check(cb: CallbackQuery, state: FSMContext):
+    """Only working servers (checked) ↔ any server with a fitting IP (no check)."""
+    data = await state.get_data()
+    if "image" not in data:
+        return await cb.answer("🔁 Начните покупку заново", show_alert=True)
+    off = not data.get("no_check")
+    await state.update_data(no_check=off)
+    await cb.answer("⬜ Без проверки — первый подходящий сервер сразу ваш" if off
+                    else "✅ Только рабочие — каждый сервер проверяется")
+    await render_confirm(cb.message, state, edit=True)
 
 
 @router.callback_query(F.data.startswith("buy:par:"))
@@ -1360,7 +1381,7 @@ async def go(cb: CallbackQuery, state: FSMContext, bot: Bot):
     key = await db.get_ssh_key(uid, data["ssh_key_id"]) if data.get("ssh_key_id") else None
     if key and data["provider"] in SSH_KEY_PROVIDERS:
         job.ssh_key, job.ssh_key_name = key[2], key[1]
-    if config.check_url:  # every purchase: matching servers are checked before they are sent
+    if config.check_url and not data.get("no_check"):  # matching servers are checked before they are sent
         job.check_url, job.check_timeout = config.check_url, config.check_ssh_timeout
         job.block_stats = await db.check_stats(data["provider"], data["region"])
         if data["provider"] in SSH_KEY_PROVIDERS:
@@ -1371,6 +1392,7 @@ async def go(cb: CallbackQuery, state: FSMContext, bot: Bot):
     specs = {"tariff": f.get("name", ""), "vcpus": f.get("vcpus"), "ram_mb": f.get("ram_mb"),
              "disk_gb": f.get("disk_gb") or config.boot_volume_gb, "os": data["image"].get("name", ""),
              "port": np.get("title", "")}
+    specs["watch"] = bool(job.check_url)
     start_job(uid, job, _run(bot, cb.message, uid, acc, job, cancel_kb, data.get("region_label", ""), specs))
     await cb.answer()
     try:
@@ -1397,8 +1419,11 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
 
     async def save(server) -> None:
         if server.id not in saved:
-            await db.add_server(uid, acc.id, job.region, server.id, server.name, server.ipv4[0], server.admin_pass)
+            row_id = await db.add_server(uid, acc.id, job.region, server.id, server.name, server.ipv4[0],
+                                         server.admin_pass)
             saved.add(server.id)
+            if specs is not None and not specs.get("watch", True):
+                await db.set_watch(row_id, "off", 0)  # bought without a check: not watched either
 
     async def found(server):
         # Save and send each server right away — one at a time, so nothing gets lost.

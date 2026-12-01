@@ -157,13 +157,14 @@ async def delete_account(user_id: int, account_id: int) -> None:
 
 
 async def add_server(user_id: int, account_id: int, region: str, server_id: str, name: str, ip: str,
-                     admin_pass: str | None) -> None:
+                     admin_pass: str | None) -> int:
     async with aiosqlite.connect(config.db_path) as db:
-        await db.execute(
+        cur = await db.execute(
             "INSERT INTO servers (user_id, account_id, region, server_id, name, ip, admin_pass) VALUES (?,?,?,?,?,?,?)",
             (user_id, account_id, region, server_id, name, ip, _enc(admin_pass) if admin_pass else None),
         )
         await db.commit()
+        return cur.lastrowid
 
 
 async def count_servers(user_id: int) -> int:

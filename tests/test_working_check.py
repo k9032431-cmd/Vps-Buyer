@@ -164,7 +164,7 @@ async def ui_scenario():
     await dp.feed_update(bot, cb_update(6, "buy:auth:pw"))
     confirm = s.texts()[-1]
     print("\n" + confirm)
-    assert "🎯 Ищем IP: 🌐 <b>любой IP</b>" in confirm and "✅ Только рабочие" in confirm
+    assert "🎯 Ищем IP: 🌐 <b>любой IP</b>" in confirm and "✅ <b>Только рабочие:</b>" in confirm
     shown = "\n".join(s.texts()).lower()
     for word in ("turkmen", "curl", "сайт", "по ssh", "открывается"):
         assert word not in shown, f"the check method leaks into the bot texts: {word}"
@@ -327,6 +327,33 @@ async def picker_scenario():
         await dp.feed_update(bot, cb_update(4, "buy:par:10"))
         assert "⚡ <b>Скорость:</b> 10 серверов одновременно" in s.texts()[-1]
         assert (await ctx.get_data())["parallel"] == 10
+        # the check can be switched off for one purchase: any server with a fitting IP, not watched later
+        assert "✅ Только рабочие" in [b.text for row in next(c for c in reversed(s.calls) if getattr(
+            c, "reply_markup", None)).reply_markup.inline_keyboard for b in row]
+        await dp.feed_update(bot, cb_update(5, "buy:chk"))
+        assert "⬜ <b>Без проверки:</b>" in s.texts()[-1] and (await ctx.get_data())["no_check"] is True
+        jobs = []
+
+        async def fake_run(client, job, progress):
+            jobs.append(job)
+            from bot.providers import Server
+            job.kept.append(Server("s1", "vps-x", "ACTIVE", ["142.93.99.7"], "pw"))
+            await job.on_found(job.kept[-1])
+            return job
+        orig_run = buy.run_purchase
+        buy.run_purchase = fake_run
+        try:
+            await ctx.update_data(account_id=acc, region="fra1", region_label="Франкфурт", targets=[], network_id=None)
+            await dp.feed_update(bot, cb_update(6, "buy:go"))
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+                if not buy.running_jobs():
+                    break
+        finally:
+            buy.run_purchase = orig_run
+        assert jobs and jobs[0].check_url is None, "no check in this purchase"
+        row = next(r for r in await db.list_servers(UID, 100) if r.ip == "142.93.99.7")
+        assert row.id not in {x[3].id for x in await db.servers_to_watch(0)}, "not watched either"
     finally:
         await srv.close()
         object.__setattr__(config, "do_geofeed_url", do_mod_geo)
