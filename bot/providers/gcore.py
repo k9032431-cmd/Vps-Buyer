@@ -44,7 +44,7 @@ class GcoreClient:
         self._session: aiohttp.ClientSession | None = None
         self.project: int | None = None
         self._regions: dict[str, dict] = {}
-        self._sg: dict[str, str | None] = {}
+        self._sg: dict[str, list[str]] = {}
         self._region_of: dict[str, str] = {}
         self._subnet_cidr: dict[str, str | None] = {}
         self.cidr_of: dict[str, str] = {}      # reserved IP → its public subnet (when Gcore tells)
@@ -226,24 +226,64 @@ class GcoreClient:
                 raise
 
     # ---------- servers ----------
-    async def _security_group(self, region: str) -> str | None:
+    @staticmethod
+    def _opens_all(group: dict) -> tuple[bool, bool]:
+        """(lets everything in over IPv4, lets everything out over IPv4)."""
+        rules = group.get("security_group_rules") or []
+
+        def full(r, direction):
+            return (r.get("direction") == direction and r.get("ethertype", "IPv4") == "IPv4"
+                    and (r.get("protocol") in (None, "any", "")) and not r.get("port_range_min")
+                    and r.get("remote_ip_prefix") in (None, "", "0.0.0.0/0") and not r.get("remote_group_id"))
+        return any(full(r, "ingress") for r in rules), any(full(r, "egress") for r in rules)
+
+    async def _ensure_rules(self, region: str, sg: str) -> None:
+        """A fresh Gcore group denies everything: make sure ours lets all traffic in and out."""
+        p = await self._project()
+        try:
+            group = await self._request("GET", f"/v1/securitygroups/{p}/{region}/{sg}")
+        except ProviderError:
+            group = {}
+        ingress, egress = self._opens_all(group)
+        for direction, present in (("ingress", ingress), ("egress", egress)):
+            if present:
+                continue
+            for eth in ("IPv4", "IPv6"):
+                try:
+                    await self._request("POST", f"/v1/securitygroups/{p}/{region}/{sg}/rules", {
+                        "direction": direction, "ethertype": eth, "protocol": "any",
+                        "description": "VPS Buyer: all traffic"})
+                except ProviderError as e:
+                    log.warning("Gcore %s: adding a %s rule to %s failed: %s", region, direction, sg, e)
+
+    async def _security_groups(self, region: str) -> list[str]:
+        """Our allow-all group plus the project's default one (SSH always reachable, even if ours fails)."""
         if region in self._sg:
             return self._sg[region]
         p = await self._project()
-        sg = None
+        ids: list[str] = []
         try:
             groups = (await self._request("GET", f"/v1/securitygroups/{p}/{region}")).get("results", [])
-            sg = next((g["id"] for g in groups if g.get("name") == SECURITY_GROUP), None)
-            if not sg:
-                rules = [{"direction": "ingress", "ethertype": eth, "protocol": "any"} for eth in ("IPv4", "IPv6")]
-                rules += [{"direction": "egress", "ethertype": eth, "protocol": "any"} for eth in ("IPv4", "IPv6")]
-                sg = (await self._request("POST", f"/v1/securitygroups/{p}/{region}", {"security_group": {
+        except ProviderError as e:
+            log.warning("Gcore %s: security groups unavailable: %s", region, e)
+            groups = []
+        ours = next((g["id"] for g in groups if g.get("name") == SECURITY_GROUP), None)
+        try:
+            if not ours:
+                rules = [{"direction": d, "ethertype": eth, "protocol": "any"}
+                         for d in ("ingress", "egress") for eth in ("IPv4", "IPv6")]
+                ours = (await self._request("POST", f"/v1/securitygroups/{p}/{region}", {"security_group": {
                     "name": SECURITY_GROUP, "description": "VPS Buyer: all ports open",
                     "security_group_rules": rules}}))["id"]
-        except ProviderError as e:  # e.g. quota: the default group (SSH only) + ufw off on the server
+            await self._ensure_rules(region, ours)
+            ids.append(ours)
+        except ProviderError as e:  # e.g. quota: the default group (SSH) + ufw off on the server
             log.warning("Gcore %s: allow-all security group unavailable: %s", region, e)
-        self._sg[region] = sg
-        return sg
+        default = next((g["id"] for g in groups if g.get("name") == "default"), None)
+        if default and default not in ids:
+            ids.append(default)
+        self._sg[region] = ids
+        return ids
 
     def _server(self, i: dict, region: str = "") -> Server:
         ips = [a["ip_address"] for a in i.get("fixed_ip_assignments") or []
@@ -270,10 +310,10 @@ class GcoreClient:
         keys = ([ssh_key] if ssh_key else []) + list(extra_keys or [])
         script = merge_scripts(password_script(password) if password else open_access_script(False),
                                ssh_key_script(keys) if keys else None)
-        sg = await self._security_group(region)
+        sgs = await self._security_groups(region)
         iface = {"type": "reserved_fixed_ip", "port_id": port_id} if port_id else {"type": "external", "ip_family": "ipv4"}
-        if sg:
-            iface["security_groups"] = [{"id": sg}]
+        if sgs:
+            iface["security_groups"] = [{"id": g} for g in sgs]
         types = (await self._region_list()).get(region, {}).get("available_volume_types") or ["standard"]
         body = {
             "name": name, "flavor": flavor.id, "interfaces": [iface],

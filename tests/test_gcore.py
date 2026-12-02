@@ -89,14 +89,26 @@ def fake_gcore(ips, ip_quota=None):
         return web.json_response(st["rips"][pid])
     a.router.add_route("*", P + "/v1/reserved_fixed_ips/{p}/{r}/{pid}", rip)
 
+    # Gcore keeps the rules of a new group empty here (the case that locked SSH out); "default" lets SSH in
+    st["sg_rules"] = {"sg-default": [{"direction": "ingress", "ethertype": "IPv4", "protocol": "tcp",
+                                      "port_range_min": 22, "port_range_max": 22}]}
+
     async def sgs(req):
         if req.method == "POST":
             b = (await req.json())["security_group"]
-            assert {"direction": "ingress", "ethertype": "IPv4", "protocol": "any"} in b["security_group_rules"]
             st["sg"].append(b["name"])
+            st["sg_rules"]["sg-1"] = []
             return web.json_response({"id": "sg-1", "name": b["name"]}, status=201)
-        return web.json_response({"results": [{"id": "sg-1", "name": n} for n in st["sg"]]})
+        return web.json_response({"results": [{"id": "sg-default", "name": "default"}]
+                                  + [{"id": "sg-1", "name": n} for n in st["sg"]]})
     a.router.add_route("*", P + "/v1/securitygroups/{p}/{r}", sgs)
+    a.router.add_get(P + "/v1/securitygroups/{p}/{r}/{sg}", lambda r: web.json_response(
+        {"id": r.match_info["sg"], "security_group_rules": st["sg_rules"][r.match_info["sg"]]}))
+
+    async def add_rule(req):
+        st["sg_rules"][req.match_info["sg"]].append(await req.json())
+        return web.json_response({"id": "rule"}, status=201)
+    a.router.add_post(P + "/v1/securitygroups/{p}/{r}/{sg}/rules", add_rule)
 
     async def create(req):
         b = await req.json()
@@ -143,6 +155,11 @@ def fake_gcore(ips, ip_quota=None):
 
 async def scenario():
     assert "gcore" in PROVIDERS and "gcore" in RESERVE_PROVIDERS
+    opens = gcore.GcoreClient._opens_all
+    assert opens({"security_group_rules": [{"direction": "ingress", "ethertype": "IPv4", "protocol": "any"},
+                                           {"direction": "egress", "ethertype": "IPv4", "protocol": None}]}) == (True, True)
+    assert opens({"security_group_rules": [{"direction": "ingress", "ethertype": "IPv4", "protocol": "tcp",
+                                            "port_range_min": 22}]}) == (False, False), "SSH only is not 'all'"
     app, st = fake_gcore(["92.38.140.10", "92.38.141.20", "5.188.120.7"])
     srv = TestServer(app)
     await srv.start_server()
@@ -174,7 +191,12 @@ async def scenario():
             kept = job.kept[0]
             body = st["created"][0]
             good = next(k for k, v in st["rips"].items() if v["fixed_ip_address"] == "5.188.120.7")
-            assert body["interfaces"] == [{"type": "reserved_fixed_ip", "port_id": good, "security_groups": [{"id": "sg-1"}]}]
+            assert body["interfaces"] == [{"type": "reserved_fixed_ip", "port_id": good,
+                                           "security_groups": [{"id": "sg-1"}, {"id": "sg-default"}]}], body
+            added = st["sg_rules"]["sg-1"]
+            assert {(r["direction"], r["ethertype"], r["protocol"]) for r in added} == {
+                ("ingress", "IPv4", "any"), ("ingress", "IPv6", "any"), ("egress", "IPv4", "any"),
+                ("egress", "IPv6", "any")}, "an empty allow-all group gets its rules"
             assert "password" not in body, "a password in the API would make Gcore skip the script"
             script = base64.b64decode(body["user_data"]).decode()
             assert BOT in script and "chpasswd" in script and "PasswordAuthentication yes" in script
