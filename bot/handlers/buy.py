@@ -55,6 +55,7 @@ def is_admin(user_id: int) -> bool:
 
 
 class Buy(StatesGroup):
+    server_name = State()
     custom_prefix = State()
     count = State()
     ssh_key = State()
@@ -1208,7 +1209,11 @@ async def render_confirm(msg: Message, state: FSMContext, edit: bool):
     key = await db.get_ssh_key(msg.chat.id, data["ssh_key_id"]) if data.get("ssh_key_id") else None
     lines += [f"💿 ОС: <b>{hd.quote(image['name'])}</b>",
               f"🔐 Доступ: <b>{'SSH-ключ «' + hd.quote(key[1]) + '»' if key else 'пароль root'}</b>",
-              f"🔢 Количество: <b>{data['count']}</b>", ""]
+              f"🔢 Количество: <b>{data['count']}</b>"]
+    if data.get("server_title"):
+        lines.append(f"🏷 Название: <b>{hd.quote(data['server_title'])}</b>"
+                     + (f" (1…{data['count']})" if data["count"] > 1 else ""))
+    lines.append("")
     if data["provider"] not in SSH_KEY_PROVIDERS:
         lines.insert(-1, "ℹ️ У этого провайдера ключ при заказе передать нельзя — вход по паролю root.")
     pools = data.get("pools") or []
@@ -1233,6 +1238,8 @@ async def render_confirm(msg: Message, state: FSMContext, edit: bool):
     text = "\n".join(lines)
     speed = [Btn(text=f"{'✅ ' if n == par else ''}⚡{n}", callback_data=f"buy:par:{n}") for n in SPEEDS]
     rows = [speed]
+    title = data.get("server_title")
+    rows.append([Btn(text=f"🏷 Название: {title}"[:60] if title else "🏷 Название: авто", callback_data="buy:name")])
     if config.check_url:
         rows.append([Btn(text="✅ Только рабочие" if check else "⬜ Без проверки", callback_data="buy:chk")])
     await _send(msg, text, kb(*rows, [Btn(text="🚀 Купить", callback_data="buy:go")], back("buy", "❌ Отмена")), edit)
@@ -1243,6 +1250,49 @@ SPEEDS = (1, 3, 5, 10)
 
 def _plural_servers(n: int) -> str:
     return "сервер" if n % 10 == 1 and n % 100 != 11 else "сервера" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "серверов"
+
+
+NAME_MAX = 40
+
+
+def clean_title(text: str) -> str:
+    """A server title as the user typed it, one line, no markup characters."""
+    return re.sub(r"\s+", " ", re.sub(r"[<>`]", "", text or "")).strip()[:NAME_MAX]
+
+
+@router.callback_query(F.data == "buy:name")
+async def ask_name(cb: CallbackQuery, state: FSMContext):
+    if "image" not in await state.get_data():
+        return await cb.answer("🔁 Начните покупку заново", show_alert=True)
+    await state.set_state(Buy.server_name)
+    await cb.message.edit_text(
+        "🏷 <b>Название сервера</b>\n\nОтправьте название — так сервер будет подписан в «☁️ Мои серверы».\n"
+        f"Например: <code>Poland UpCloud</code> (до {NAME_MAX} символов).\n\n"
+        "Если серверов несколько, бот добавит номер: <code>Poland UpCloud 1</code>, <code>2</code>…",
+        reply_markup=kb([Btn(text="🔄 Авто (без названия)", callback_data="buy:noname")],
+                        back("buy:confirm", "⬅️ Назад к заказу")))
+    await cb.answer()
+
+
+@router.message(Buy.server_name)
+async def set_name(message: Message, state: FSMContext):
+    title = clean_title(message.text or "")
+    if not title:
+        return await message.answer("⚠️ Отправьте название текстом, например <code>Poland UpCloud</code>.")
+    await state.set_state(None)
+    await state.update_data(server_title=title)
+    await render_confirm(message, state, edit=False)
+
+
+@router.callback_query(F.data.in_({"buy:noname", "buy:confirm"}))
+async def back_to_confirm(cb: CallbackQuery, state: FSMContext):
+    if "image" not in await state.get_data():
+        return await cb.answer("🔁 Начните покупку заново", show_alert=True)
+    await state.set_state(None)
+    if cb.data == "buy:noname":
+        await state.update_data(server_title=None)
+    await render_confirm(cb.message, state, edit=True)
+    await cb.answer()
 
 
 @router.callback_query(F.data == "buy:chk")
@@ -1393,6 +1443,7 @@ async def go(cb: CallbackQuery, state: FSMContext, bot: Bot):
              "disk_gb": f.get("disk_gb") or config.boot_volume_gb, "os": data["image"].get("name", ""),
              "port": np.get("title", "")}
     specs["watch"] = bool(job.check_url)
+    specs["title"] = data.get("server_title") or ""
     start_job(uid, job, _run(bot, cb.message, uid, acc, job, cancel_kb, data.get("region_label", ""), specs))
     await cb.answer()
     try:
@@ -1417,9 +1468,20 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
         except Exception:
             pass
 
+    titles: dict[str, str] = {}
+
+    def title_of(server) -> str:
+        """The user's name for the server ("Poland UpCloud", numbered when several), else the provider's."""
+        base = (specs or {}).get("title")
+        if not base:
+            return server.name
+        if server.id not in titles:
+            titles[server.id] = base if job.count == 1 else f"{base} {len(titles) + 1}"
+        return titles[server.id]
+
     async def save(server) -> None:
         if server.id not in saved:
-            row_id = await db.add_server(uid, acc.id, job.region, server.id, server.name, server.ipv4[0],
+            row_id = await db.add_server(uid, acc.id, job.region, server.id, title_of(server), server.ipv4[0],
                                          server.admin_pass)
             saved.add(server.id)
             if specs is not None and not specs.get("watch", True):
@@ -1432,7 +1494,7 @@ async def _run(bot: Bot, msg: Message, uid: int, acc: db.Account, job: PurchaseJ
                 await save(server)
             except Exception:
                 log.exception("saving server %s failed", server.id)
-            await send_safe(bot, uid, server_card(server.ipv4[0], server.admin_pass, server.name, label,
+            await send_safe(bot, uid, server_card(server.ipv4[0], server.admin_pass, title_of(server), label,
                                                   job.ssh_key_name, acc.provider, specs)
                             + ("\n\n<i>⏱ Вход заработает примерно через минуту после запуска.</i>"
                                if job.ssh_key or acc.provider in ("hostvds", "digitalocean", "ovh") else ""))

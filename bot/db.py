@@ -462,3 +462,9 @@ async def blocked_servers(user_id: int) -> set[int]:
             "SELECT m.server_row FROM monitor m JOIN servers s ON s.id = m.server_row "
             "WHERE s.user_id=? AND m.state='blocked'", (user_id,))).fetchall()
     return {r[0] for r in rows}
+
+
+async def rename_server(user_id: int, row_id: int, name: str) -> None:
+    async with aiosqlite.connect(config.db_path) as db:
+        await db.execute("UPDATE servers SET name=? WHERE id=? AND user_id=?", (name, row_id, user_id))
+        await db.commit()

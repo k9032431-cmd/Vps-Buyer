@@ -79,7 +79,7 @@ async def scenario():
         text = s.texts()[-1]
         print(text)
         assert "В аккаунте: <b>3</b>" in text
-        assert "🤖 <code>45.32.1.1</code>" in text and "🧹 <code>45.32.9.9</code>" in text
+        assert "🤖 <b>vps-a1b2c3</b> · <code>45.32.1.1</code>" in text and "🧹 <code>45.32.9.9</code>" in text
         assert "🖥 <code>149.28.5.5</code>" in text and "👻 <code>45.32.7.7</code>" in text
         ours = (await db.list_servers(UID, 1000))
         row = next(r for r in ours if r.server_id == "i-ours")

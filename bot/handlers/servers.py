@@ -2,7 +2,9 @@ import asyncio
 import logging
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton as Btn
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, InlineKeyboardButton as Btn, Message
 from aiogram.utils.text_decorations import html_decoration as hd
 
 from .. import db
@@ -52,7 +54,11 @@ async def _by_provider(user_id: int) -> dict[str, list[db.ServerRow]]:
 
 
 def _line(r: db.ServerRow) -> str:
-    return f"🖥 <code>{r.ip}</code>  ·  📍 {hd.quote(r.region)}"
+    return f"🖥 <b>{hd.quote(r.name)}</b> · <code>{r.ip}</code> · 📍 {hd.quote(r.region)}"
+
+
+def _button(r: db.ServerRow, mark: str = "🖥") -> str:
+    return f"{mark} {r.name} · {r.ip}"[:60]
 
 
 LIVE_TIMEOUT = 25
@@ -144,7 +150,7 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
     if live is None:
         text = title + f"\n⚠️ Список серверов аккаунта сейчас недоступен — показаны купленные ботом: {len(rows)}\n\n"
         text += "\n".join(_line(r) for r in rows) or "📭 Нет серверов от бота."
-        buttons = [[Btn(text=f"🖥 {r.ip}  ·  📍 {r.region}", callback_data=f"srv:{r.id}")] for r in rows]
+        buttons = [[Btn(text=_button(r), callback_data=f"srv:{r.id}")] for r in rows]
     else:
         text = title + f"🖥 В аккаунте: <b>{len(live)}</b>\n\n"
         lines = []
@@ -152,8 +158,9 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
             row = by_id.get(s.id)
             ip = s.ipv4[0] if s.ipv4 else "без IP"
             mark = ("🚫" if row and row.id in blocked else "🤖") if row else "🧹" if _leftover(s, set(by_id)) else "🖥"
-            lines.append(f"{mark} <code>{ip}</code>  ·  📍 {hd.quote(s.region or '?')}{_status(s)}")
-            buttons.append([Btn(text=f"{mark} {ip}  ·  📍 {s.region}"[:60],
+            title = f"<b>{hd.quote(row.name)}</b> · " if row else ""
+            lines.append(f"{mark} {title}<code>{ip}</code>  ·  📍 {hd.quote(s.region or '?')}{_status(s)}")
+            buttons.append([Btn(text=_button(row, mark) if row else f"{mark} {ip}  ·  📍 {s.region}"[:60],
                                 callback_data=f"srv:{row.id}" if row else f"srv:x:{acc.id}:{i}")])
         gone = [r for r in rows if r.server_id not in {s.id for s in live}]
         for r in gone:  # saved by the bot but not in the account any more (deleted in the panel)
@@ -293,7 +300,7 @@ async def provider_servers(cb: CallbackQuery):
         return await servers(cb)
     text = (f"☁️ <b>{_name(prov)}</b> · {len(rows)}\n\n" + "\n".join(_line(r) for r in rows)
             + "\n\n👇 Откройте сервер, чтобы увидеть пароль или удалить его.")
-    buttons = [[Btn(text=f"🖥 {r.ip}  ·  📍 {r.region}", callback_data=f"srv:{r.id}")] for r in rows]
+    buttons = [[Btn(text=_button(r), callback_data=f"srv:{r.id}")] for r in rows]
     buttons.append([Btn(text=f"🗑 Удалить все {_name(prov)}"[:60], callback_data=f"srv:dp:{prov}")])
     await cb.message.edit_text(text[:4000], reply_markup=kb(*buttons, back("servers", "⬅️ Все серверы")))
     await cb.answer()
@@ -319,9 +326,43 @@ async def _card(user_id: int, row: db.ServerRow) -> tuple[str, object]:
         text += ("\n\n🛠 <i>Не пускает по SSH? «Восстановить доступ» откроет файрвол и переустановит систему "
                  "с новым паролем. IP останется тем же.</i>")
         rows.append([Btn(text="🛠 Восстановить доступ", callback_data=f"srv:fix:{row.id}")])
-    rows.append([Btn(text="🗑 Удалить сервер", callback_data=f"srv:del:{row.id}")])
+    rows.append([Btn(text="✏️ Переименовать", callback_data=f"srv:ren:{row.id}"),
+                 Btn(text="🗑 Удалить сервер", callback_data=f"srv:del:{row.id}")])
     rows.append(back(f"srv:a:{acc.id}" if acc else f"srv:p:{OTHER}", "⬅️ К аккаунту" if acc else "⬅️ Назад"))
     return text, kb(*rows)
+
+
+class Rename(StatesGroup):
+    title = State()
+
+
+@router.callback_query(F.data.regexp(r"^srv:ren:\d+$"))
+async def rename_start(cb: CallbackQuery, state: FSMContext):
+    row = await db.get_server(cb.from_user.id, int(cb.data.split(":")[2]))
+    if not row:
+        return await cb.answer("Сервер не найден", show_alert=True)
+    await state.set_state(Rename.title)
+    await state.update_data(rename_row=row.id)
+    await cb.message.edit_text(f"✏️ <b>Новое название</b> для <code>{row.ip}</code>\n\nСейчас: <b>{hd.quote(row.name)}</b>\n"
+                               "Отправьте название, например <code>Poland UpCloud</code>.",
+                               reply_markup=kb(back(f"srv:{row.id}", "⬅️ Отмена")))
+    await cb.answer()
+
+
+@router.message(Rename.title)
+async def rename_set(message: Message, state: FSMContext):
+    from .buy import clean_title
+    title = clean_title(message.text or "")
+    if not title:
+        return await message.answer("⚠️ Отправьте название текстом.")
+    row_id = (await state.get_data()).get("rename_row")
+    await state.clear()
+    await db.rename_server(message.from_user.id, row_id, title)
+    row = await db.get_server(message.from_user.id, row_id)
+    if not row:
+        return await message.answer("Сервер не найден")
+    text, markup = await _card(message.from_user.id, row)
+    await message.answer("✅ Переименовано\n\n" + text, reply_markup=markup)
 
 
 @router.callback_query(F.data.regexp(r"^mon:keep:\d+$"))
