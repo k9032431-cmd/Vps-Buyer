@@ -16,7 +16,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
-from .errors import humanize
+from .errors import detail, humanize
 from .providers import Flavor, ProviderError, Server
 
 HELD_PORTS_LIMIT = 200
@@ -205,6 +205,9 @@ def _subnet_full(r) -> bool:
 def _note_error(job: PurchaseJob, e: BaseException) -> None:
     logging.getLogger(__name__).info("provider error: %s", e)
     line = f"⚠️ {html.escape(humanize(str(e) or type(e).__name__))}"
+    extra = detail(str(e))
+    if not job.hide_prefixes and extra and extra.lower() not in line.lower():  # the admin: provider's words
+        line += f"\n<i>{html.escape(extra)}</i>"
     if line not in job.log[-4:] and not (_busy(e) and line in job.log):  # a limit error is said once
         job.log.append(line)
     if isinstance(e, ProviderError) and _fatal(e.status) and not _busy(e):

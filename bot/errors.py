@@ -24,7 +24,7 @@ RULES = [
 def _core(raw: str) -> str:
     """The provider's own message without "Provider POST /path → 422:" and JSON wrapping."""
     text = re.sub(r"^\w[\w .]*? (GET|POST|PUT|PATCH|DELETE) \S+ → \d{3}\S*:?\s*", "", raw.strip())
-    m = re.search(r'"message"\s*:\s*"([^"]+)"', text)
+    m = re.search(r'"(?:message|reason|error|detail)"\s*:\s*"([^"]+)"', text)  # Linode: errors[].reason
     if m:
         text = m.group(1)
     return re.sub(r"\s+", " ", text).strip(" .:{}\"")[:160]
