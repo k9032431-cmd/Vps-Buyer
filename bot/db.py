@@ -468,3 +468,17 @@ async def rename_server(user_id: int, row_id: int, name: str) -> None:
     async with aiosqlite.connect(config.db_path) as db:
         await db.execute("UPDATE servers SET name=? WHERE id=? AND user_id=?", (name, row_id, user_id))
         await db.commit()
+
+
+async def known_server_ids() -> set[str]:
+    """Provider ids of every server the bot bought, for any user (others' servers are not leftovers)."""
+    async with aiosqlite.connect(config.db_path) as db:
+        rows = await (await db.execute("SELECT server_id FROM servers")).fetchall()
+    return {r[0] for r in rows}
+
+
+async def all_accounts() -> list[Account]:
+    async with aiosqlite.connect(config.db_path) as db:
+        rows = await (await db.execute(
+            "SELECT id, user_id, provider, username, password, project_name FROM accounts")).fetchall()
+    return [Account(r[0], r[1], r[2], r[3], _dec(r[4]), r[5]) for r in rows]

@@ -9,12 +9,13 @@ from aiogram import Bot
 from aiogram.types import InlineKeyboardButton as Btn
 from aiogram.utils.text_decorations import html_decoration as hd
 
-from . import checker, db, sshkey
+from . import checker, cleanup, db, sshkey
 from .config import config
 from .keyboards import kb
 from .providers import PROVIDER_NAMES
 
 log = logging.getLogger(__name__)
+CLEAN_EVERY_ROUNDS = 10
 
 
 def blocked_text(provider: str, row: db.ServerRow) -> str:
@@ -54,6 +55,8 @@ async def check_one(bot: Bot, user_id: int, fails: int, provider: str, row: db.S
 
 
 async def run_round(bot: Bot) -> int:
+    if not config.check_url:
+        return 0
     servers = await db.servers_to_watch(config.monitor_grace)
     if not servers:
         return 0
@@ -71,12 +74,19 @@ async def run_round(bot: Bot) -> int:
 
 
 async def run(bot: Bot) -> None:
-    if config.monitor_every <= 0 or not config.check_url:
+    if config.monitor_every <= 0:
         return
+    rounds = 0
     while True:
         started = asyncio.get_running_loop().time()
         try:
             await run_round(bot)
         except Exception:
             log.exception("monitor round failed")
+        rounds += 1
+        if rounds % CLEAN_EVERY_ROUNDS == 1:  # the bot's leftover trial servers, every ~10 minutes
+            try:
+                await cleanup.clean_all()
+            except Exception:
+                log.exception("leftover cleanup failed")
         await asyncio.sleep(max(5, config.monitor_every - (asyncio.get_running_loop().time() - started)))

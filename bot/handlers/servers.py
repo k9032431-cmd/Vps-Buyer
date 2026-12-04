@@ -7,7 +7,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton as Btn, Message
 from aiogram.utils.text_decorations import html_decoration as hd
 
-from .. import db
+from .. import cleanup, db
 from ..errors import humanize
 from ..keyboards import back, kb
 from ..providers import PROVIDER_NAMES, Server
@@ -136,8 +136,9 @@ async def servers(cb: CallbackQuery):
     await cb.message.edit_text(text[:4000], reply_markup=kb(*buttons, back("menu", "🏠 Главное меню")))
 
 
-def _leftover(s: Server, ours: set[str]) -> bool:
-    return s.id not in ours and s.name.startswith(BOT_NAMES)
+def _leftover(s: Server, known: set[str]) -> bool:
+    """A trial server of the bot that no user owns (others' bot servers are in `known`)."""
+    return cleanup.is_leftover(s, known)
 
 
 async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple[str, object]:
@@ -145,6 +146,7 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
     rows = [r for r in await db.list_servers(uid, limit=1000) if r.account_id == acc.id]
     by_id = {r.server_id: r for r in rows}
     blocked = await db.blocked_servers(uid)
+    known = await db.known_server_ids()  # bought by the bot for anyone
     title = f"☁️ <b>{_name(acc.provider)}</b> · 👤 {hd.quote(acc.username)}\n"
     buttons = []
     if live is None:
@@ -152,12 +154,16 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
         text += "\n".join(_line(r) for r in rows) or "📭 Нет серверов от бота."
         buttons = [[Btn(text=_button(r), callback_data=f"srv:{r.id}")] for r in rows]
     else:
-        text = title + f"🖥 В аккаунте: <b>{len(live)}</b>\n\n"
+        leftovers = [s for s in live if _leftover(s, known)]
+        if leftovers and not cleanup.busy():  # the bot's own trial servers: removed, not listed
+            cleanup.delete_in_background(acc, leftovers)
+        shown = [(i, s) for i, s in enumerate(live) if s not in leftovers]
+        text = title + f"🖥 В аккаунте: <b>{len(shown)}</b>\n\n"
         lines = []
-        for i, s in enumerate(live):
+        for i, s in shown:
             row = by_id.get(s.id)
             ip = s.ipv4[0] if s.ipv4 else "без IP"
-            mark = ("🚫" if row and row.id in blocked else "🤖") if row else "🧹" if _leftover(s, set(by_id)) else "🖥"
+            mark = ("🚫" if row and row.id in blocked else "🤖") if row else "🖥"
             title = f"<b>{hd.quote(row.name)}</b> · " if row else ""
             lines.append(f"{mark} {title}<code>{ip}</code>  ·  📍 {hd.quote(s.region or '?')}{_status(s)}")
             buttons.append([Btn(text=_button(row, mark) if row else f"{mark} {ip}  ·  📍 {s.region}"[:60],
@@ -170,19 +176,18 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
         if len(lines) > 60:
             text += f"\n… и ещё {len(lines) - 60}"
         legend = []
-        if any(by_id.get(s.id) for s in live):
-            legend.append("🤖 — куплен ботом (есть пароль)")
-        if any(by_id.get(s.id) and by_id[s.id].id in blocked for s in live):
+        if any(by_id.get(s.id) for _, s in shown):
+            legend.append("🤖 — куплен вами через бота (есть пароль)")
+        if any(by_id.get(s.id) and by_id[s.id].id in blocked for _, s in shown):
             legend.append("🚫 — IP заблокирован (бот больше не проверяет)")
-        if any(_leftover(s, set(by_id)) for s in live):
-            legend.append("🧹 — пробный сервер бота, который остался (можно удалить)")
-        if any(not by_id.get(s.id) and not _leftover(s, set(by_id)) for s in live):
-            legend.append("🖥 — создан не ботом")
+        if any(not by_id.get(s.id) for _, s in shown):
+            legend.append("🖥 — создан не вами (на сайте провайдера или другим пользователем)")
         if legend:
             text += "\n\n" + "\n".join(legend)
-        leftovers = [s for s in live if _leftover(s, set(by_id))]
         if leftovers:
-            buttons.append([Btn(text=f"🧹 Удалить остатки бота · {len(leftovers)}", callback_data=f"srv:cl:{acc.id}")])
+            text += (f"\n\n🧹 Удаляю пробные серверы бота, которые остались: <b>{len(leftovers)}</b>"
+                     if not cleanup.busy() else
+                     f"\n\n🧹 Пробных серверов бота: <b>{len(leftovers)}</b> — удалю после текущей покупки")
     buttons = buttons[:90]
     buttons.append([Btn(text="🔄 Обновить", callback_data=f"srv:a:{acc.id}")])
     return text[:4000], kb(*buttons, back("servers", "⬅️ Все аккаунты"))
@@ -214,8 +219,9 @@ async def foreign_card(cb: CallbackQuery):
     text = (f"🖥 <b>{hd.quote(s.name or s.id)}</b>\n\n🌐 IP: <code>{ip}</code>\n📍 Локация: {hd.quote(s.region or '?')}"
             f"\n⚙️ Статус: {hd.quote(s.status.lower())}\n\n"
             + ("🧹 <i>Пробный сервер бота, который не удалился. Его можно смело удалить.</i>"
-               if s.name.startswith(BOT_NAMES) else
-               "ℹ️ <i>Этот сервер создан не ботом — пароля от него у бота нет.</i>"))
+               if _leftover(s, await db.known_server_ids()) else
+               "ℹ️ <i>Этот сервер создан не вами — на сайте провайдера или другим пользователем бота. "
+               "Пароля от него у вас нет.</i>"))
     await cb.message.edit_text(text, reply_markup=kb(
         [Btn(text="🗑 Удалить сервер", callback_data=f"srv:xd:{acc_id}:{cb.data.split(':')[3]}")],
         back(f"srv:a:{acc_id}", "⬅️ К аккаунту")))
@@ -230,7 +236,8 @@ async def foreign_confirm(cb: CallbackQuery):
     ip = s.ipv4[0] if s.ipv4 else s.name
     await cb.message.edit_text(
         f"🗑 <b>Удалить сервер</b> <code>{hd.quote(ip)}</code>?\n\n⚠️ Он будет удалён у провайдера безвозвратно."
-        + ("" if s.name.startswith(BOT_NAMES) else "\n❗ Сервер создан не ботом — проверьте, что он вам не нужен."),
+        + ("" if _leftover(s, await db.known_server_ids())
+           else "\n❗ Сервер создан не вами — проверьте, что он никому не нужен."),
         reply_markup=kb([Btn(text="✅ Да, удалить", callback_data=f"srv:xy:{acc_id}:{cb.data.split(':')[3]}"),
                          Btn(text="❌ Нет", callback_data=f"srv:a:{acc_id}")]))
     await cb.answer()
@@ -269,8 +276,8 @@ async def cleanup_leftovers(cb: CallbackQuery):
     acc = await db.get_account(uid, int(cb.data.split(":")[2]))
     if not acc:
         return await cb.answer("Аккаунт не найден", show_alert=True)
-    ours = {r.server_id for r in await db.list_servers(uid, limit=1000) if r.account_id == acc.id}
-    leftovers = [s for s in LIVE.get((uid, acc.id)) or [] if _leftover(s, ours)]
+    known = await db.known_server_ids()
+    leftovers = [s for s in LIVE.get((uid, acc.id)) or [] if _leftover(s, known)]
     if not leftovers:
         return await cb.answer("🧹 Остатков нет", show_alert=True)
     if cb.data.startswith("srv:cl:"):
