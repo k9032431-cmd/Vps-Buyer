@@ -213,9 +213,16 @@ def _note_error(job: PurchaseJob, e: BaseException) -> None:
 
 
 # ---------------- fast mode: ports ----------------
-async def _hunt_ports(client, job: PurchaseJob, progress) -> list[tuple[str, str]] | None:
-    """Returns [(port_id, ip)] with matching IPs, or None if ports are not allowed for this account."""
+async def _hunt_ports(client, job: PurchaseJob, progress, building: set | None = None) -> list[tuple[str, str]] | None:
+    """Returns [(port_id, ip)] with matching IPs, or None if ports are not allowed for this account.
+
+    With `building` (a set of tasks) a server is started on each matching IP right away, while the hunt
+    goes on for the rest; the returned list is then empty."""
     good: list[tuple[str, str]] = []
+
+    def need() -> int:
+        busy = sum(1 for t in building if not t.done()) if building is not None else 0
+        return job.count - len(job.kept) - busy - len(good)
     held: list[str] = []
     held_limit = getattr(client, "max_held_ports", HELD_PORTS_LIMIT)
     parallel = min(job.port_parallel, getattr(client, "reserve_parallel", job.port_parallel))
@@ -225,8 +232,14 @@ async def _hunt_ports(client, job: PurchaseJob, progress) -> list[tuple[str, str
     turn = 0
     full: set = set()  # (network, subnet) targets with no free addresses left
     try:
-        while (len(good) < job.count - len(job.kept) and not job.cancelled
-               and (not limited or job.ports_checked < job.max_port_attempts)):
+        while not job.cancelled and not job.error and (not limited or job.ports_checked < job.max_port_attempts):
+            if need() <= 0:
+                running = [t for t in building or () if not t.done()]
+                if not running:
+                    break
+                await asyncio.wait(running, timeout=5, return_when=asyncio.FIRST_COMPLETED)  # a server may fail
+                await progress(job)
+                continue
             if reserve and not good and job.port_matches == 0 and job.ports_checked >= RESERVE_NO_MATCH:
                 job.switch_reason = (f"За {job.ports_checked} резервных IP ни одного из выбранных подсетей — "
                                      "дальше подбираю через серверы")
@@ -283,9 +296,12 @@ async def _hunt_ports(client, job: PurchaseJob, progress) -> list[tuple[str, str
                     if block_is_bad(job, ip) or ip in job.failed_ips:
                         job.skipped_bad += 1
                 if (ip and ip_matches(ip, job.prefixes) and not block_is_bad(job, ip) and ip not in job.failed_ips
-                        and len(good) < job.count - len(job.kept)):
-                    good.append((port_id, ip))
+                        and need() > 0):
                     job.log.append(f"🎯 {_code(ip)} — нашёлся, покупаю сервер")
+                    if building is None:
+                        good.append((port_id, ip))
+                    else:
+                        building.add(asyncio.create_task(_build_safe(client, job, port_id, ip)))
                 else:
                     held.append(port_id)
             if len(held) > held_limit:
@@ -302,7 +318,19 @@ async def _hunt_ports(client, job: PurchaseJob, progress) -> list[tuple[str, str
     return good
 
 
+async def _build_safe(client, job: PurchaseJob, port_id: str, ip: str) -> None:
+    try:
+        await _server_on_port(client, job, port_id, ip)
+    except BaseException as e:
+        if isinstance(e, asyncio.CancelledError):
+            raise
+        _note_error(job, e)
+
+
 async def _server_on_port(client, job: PurchaseJob, port_id: str, ip: str) -> None:
+    if job.cancelled:
+        await client.delete_port(job.region, port_id)
+        return
     name = f"vps-{secrets.token_hex(3)}"
     job.attempts += 1
     for attempt in range(SERVER_BUSY_RETRIES):
@@ -497,20 +525,18 @@ async def run_purchase(client, job: PurchaseJob,
     if _reserve_targets(client, job) and job.prefixes:
         job.mode = "ports"
         # rounds: hunt IPs on free ports → buy servers on them → (check) — until enough servers are kept
-        while len(job.kept) < job.count and not job.cancelled and not job.error:
-            good = await _hunt_ports(client, job, on_progress)
-            if good is None:  # no reserved IPs / ports for this account, or they never hit the subnets
-                job.log.append(f"ℹ️ {html.escape(job.switch_reason or 'Подбираю через серверы')}")
-                job.mode = "servers"
-                break
-            if not good:  # port limit reached or stopped
-                break
-            results = await asyncio.gather(*(_server_on_port(client, job, p, ip) for p, ip in good),
-                                           return_exceptions=True)
-            for r in results:
-                if isinstance(r, BaseException):
-                    _note_error(job, r)
-            await on_progress(job)
+        # hunt IPs on free ports; a server is bought on each matching IP at once while the hunt goes on
+        building: set = set()
+        try:
+            good = await _hunt_ports(client, job, on_progress, building)
+        finally:
+            if building:
+                await asyncio.gather(*building, return_exceptions=True)
+        await on_progress(job)
+        if good is None and len(job.kept) < job.count and not job.cancelled and not job.error:
+            # no reserved IPs / ports for this account, or they never hit the subnets
+            job.log.append(f"ℹ️ {html.escape(job.switch_reason or 'Подбираю через серверы')}")
+            job.mode = "servers"
         if job.mode == "ports":
             await on_progress(job)
             return job
