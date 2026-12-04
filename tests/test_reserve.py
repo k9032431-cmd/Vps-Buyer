@@ -94,8 +94,9 @@ async def never_hits():
 
 
 async def quota():
-    """Reserved IP quota runs out mid-hunt (Vultr counts deleted ones for 24 h) → servers, not a stop."""
-    c = FakeReserve(["8.8.1.1"], ["45.32.3.3"], quota=7)
+    """Reserved IP quota runs out mid-hunt (Vultr counts deleted ones for 24 h) with no repeated IP kept back
+    → servers, not a stop (a kept-back repeat at the limit stops: see test_repeat_ips)."""
+    c = FakeReserve([f"8.8.1.{i}" for i in range(1, 20)], ["45.32.3.3"], quota=7)
     j = job(["45.32.0.0/21"])
     await run_purchase(c, j, nothing)
     assert not j.error and j.mode == "servers" and [k.ipv4[0] for k in j.kept] == ["45.32.3.3"]

@@ -1300,6 +1300,8 @@ def _progress_text(job: PurchaseJob, done: bool = False, label: str = "") -> str
         text += f"🔎 Проверено: <b>{job.checked}</b>\n"
     if job.ports_checked:
         text += f"⚡ IP проверено без сервера: <b>{job.ports_checked}</b>   🎯 В подсетях: <b>{job.port_matches}</b>\n"
+    if job.repeat_held:
+        text += f"🔁 Держу повторно выпавших IP: <b>{job.repeat_held}</b>\n"
     text += (f"✅ Готово: <b>{len(job.kept)}/{job.count}</b>   "
              f"🆕 Создано: <b>{job.attempts}</b>   🗑 Удалено: <b>{job.deleted}</b>"
              + (f"   ⏸ Держу: <b>{len(job.held)}</b>" if job.held else "") + "\n")

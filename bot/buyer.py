@@ -79,6 +79,7 @@ class PurchaseJob:
     deleted: int = 0             # servers deleted
     ports_checked: int = 0
     mode: str = ""               # "ports" | "servers"
+    repeat_held: int = 0         # wrong IPs given twice, kept until the end of the hunt
     port_matches: int = 0        # reserved IPs / ports that were in the chosen subnets
     switch_reason: str = ""      # why IP hunting gave way to buying servers
     held: list[tuple[str, str]] = field(default_factory=list)  # wrong servers kept so their IP isn't reissued
@@ -190,6 +191,12 @@ def _busy(e: BaseException) -> bool:
         e.status == 429 or (e.status in (400, 403, 422) and any(w in str(e).lower() for w in LIMIT_WORDS)))
 
 
+def _ip_limit(r) -> bool:
+    """The account's limit on IPs (not a rate limit)."""
+    return (isinstance(r, ProviderError) and r.status != 429
+            and any(w in str(r).lower() for w in LIMIT_WORDS + ("exceeded",)))
+
+
 def _subnet_full(r) -> bool:
     """OpenStack: no free address left in the subnet a port was asked from."""
     return isinstance(r, ProviderError) and ("IpAddressGenerationFailure" in str(r) or "No more IP addresses" in str(r))
@@ -223,6 +230,7 @@ async def _hunt_ports(client, job: PurchaseJob, progress, building: set | None =
     fail_rounds = 0
     turn = 0
     full: set = set()  # (network, subnet) targets with no free addresses left
+    repeated: list[str] = []  # wrong IPs the provider gave a second time: kept so it gives other ones
     try:
         while not job.cancelled and not job.error and (not limited or job.ports_checked < job.max_port_attempts):
             if need() <= 0:
@@ -269,7 +277,8 @@ async def _hunt_ports(client, job: PurchaseJob, progress, building: set | None =
                 job.log.append(f"⚠️ {html.escape(humanize(str(results[0])))}")
                 return None  # ports are not available for this account → buy servers instead
             refused = [r for r in results if isinstance(r, ProviderError) and _fatal(r.status)]
-            if reserve and refused:
+            at_limit = bool(reserve and repeated and any(_ip_limit(r) for r in results))
+            if reserve and refused and not at_limit:
                 # usually the account's reserved IP quota (on Vultr deleted IPs still count for 24 h)
                 job.log.append(f"⚠️ {html.escape(humanize(str(refused[0])))}")
                 job.switch_reason = QUOTA_TEXT + " — дальше подбираю через серверы"
@@ -278,9 +287,11 @@ async def _hunt_ports(client, job: PurchaseJob, progress, building: set | None =
                 return None
             for r in results:
                 if isinstance(r, BaseException):
-                    _note_error(job, r)
+                    if not _ip_limit(r) or not at_limit:
+                        _note_error(job, r)
                     continue
                 port_id, ip = r
+                again = bool(ip) and ip in job.seen
                 if ip:
                     job.seen.append(ip)
                 if ip and ip_matches(ip, job.prefixes):
@@ -292,8 +303,24 @@ async def _hunt_ports(client, job: PurchaseJob, progress, building: set | None =
                         good.append((port_id, ip))
                     else:
                         building.add(asyncio.create_task(_build_safe(client, job, port_id, ip)))
+                elif reserve and again:  # the same IP once more: keep it, so the provider has to give others
+                    repeated.append(port_id)
+                    job.repeat_held = len(repeated)
+                    if len(repeated) == 1:
+                        job.log.append(f"🔁 {_code(ip)} — выпал снова, оставляю его себе, чтобы провайдер "
+                                       "выдавал другие IP")
                 else:
                     held.append(port_id)
+            if at_limit:
+                running = [t for t in building or () if not t.done()]
+                if running:  # servers on found IPs may still turn out fine
+                    await asyncio.gather(*running, return_exceptions=True)
+                if len(job.kept) < job.count and not job.cancelled:
+                    job.error = (f"Достигнут лимит IP у провайдера: держу {len(repeated)} IP, которые он выдавал "
+                                 "повторно, а новых он больше не даёт. Покупка остановлена, удержанные IP удалены. "
+                                 "Попробуйте другую локацию или попросите провайдера поднять лимит.")
+                    job.log.append(f"❗ {html.escape(job.error)}")
+                break
             if len(held) > held_limit:
                 old, held = held[:max(len(held) - held_limit // 2, 1)], held[max(len(held) - held_limit // 2, 1):]
                 await asyncio.gather(*(client.delete_port(job.region, p) for p in old), return_exceptions=True)
@@ -301,7 +328,8 @@ async def _hunt_ports(client, job: PurchaseJob, progress, building: set | None =
             if job.error:
                 break
     finally:
-        await asyncio.gather(*(client.delete_port(job.region, p) for p in held), return_exceptions=True)
+        await asyncio.gather(*(client.delete_port(job.region, p) for p in held + repeated), return_exceptions=True)
+        job.repeat_held = 0
     if job.cancelled or job.error:
         await asyncio.gather(*(client.delete_port(job.region, p) for p, _ in good), return_exceptions=True)
         return []
