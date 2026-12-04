@@ -200,8 +200,8 @@ async def ports_scenario():
 
 
 async def learning_scenario(port):
-    """Bad /24 blocks are learned: after 3 failed checks and no pass, servers there are dropped unchecked."""
-    from bot.buyer import block_is_bad
+    """Failed checks never mark a block as bad: every IP in the chosen subnets is bought and checked;
+    only working /24 blocks are remembered (🟢)."""
     checker.target = lambda ip: (CURRENT_IP.__setitem__(0, ip) or ("127.0.0.1", port))
     digitalocean.asyncio.sleep = lambda s: ORIG_SLEEP(0)
     app, st = do_t.make_app([("142.93.100.1", "255.255.240.0"), ("142.93.100.2", "255.255.240.0"),
@@ -220,23 +220,20 @@ async def learning_scenario(port):
                               check_timeout=20)
             await run_purchase(c, job, lambda j: ORIG_SLEEP(0))
         print("\n".join(job.log))
-        assert job.checked == 4, "142.93.100.1-.3 checked and failed, .4 skipped, 142.93.99.1 checked and passed"
-        assert job.skipped_bad == 1 and any("блок не проходит проверку" in l for l in job.log)
+        assert job.checked == 5, "142.93.100.1-.4 checked and failed (none skipped), 142.93.99.1 passed"
+        assert not any("блок" in l for l in job.log), job.log
         assert [k.ipv4[0] for k in job.kept] == ["142.93.99.1"]
-        assert job.block_stats["142.93.100"] == [0, 3] and job.block_stats["142.93.99"] == [1, 0]
+        assert job.block_stats == {"142.93.99": [1, 0]}, "failures are not remembered"
         assert any("↳ нет ответа" in l for l in job.log), "the admin sees a neutral reason"
-        assert block_is_bad(job, "142.93.100.77") and not block_is_bad(job, "142.93.99.5")
-        await db.add_check_results("digitalocean", "fra1", job.check_results)
-        assert await db.check_stats("digitalocean", "fra1") == {"142.93.100": [0, 3], "142.93.99": [1, 0]}
-        assert await db.reset_check_stats("digitalocean", "fra1") == 1
-        assert await db.check_stats("digitalocean", "fra1") == {"142.93.100": [0, 0], "142.93.99": [1, 0]}
+        await db.add_check_results("digitalocean", "fra1", job.check_results + [("142.93.100", False)])
+        assert await db.check_stats("digitalocean", "fra1") == {"142.93.99": [1, 0]}
     finally:
         await srv.close()
         digitalocean.asyncio.sleep = ORIG_SLEEP
 
 
 async def ports_learning_scenario():
-    """Fast mode: an IP from a known-bad block is not even bought."""
+    """Fast mode: an IP from a block that failed before (old data) is still bought and checked."""
     from bot.providers.hostvds import HostVDSClient
     from tests import test_purchase as hv_t
     app, st = hv_t.make_port_app(["94.103.80.11", "94.103.81.5"] + [f"123.45.0.{i}" for i in range(10, 60)])
@@ -256,8 +253,8 @@ async def ports_learning_scenario():
                 await run_purchase(c, job, lambda j: ORIG_SLEEP(0))
             finally:
                 checker.check_server = orig
-        assert [k.ipv4[0] for k in job.kept] == ["94.103.81.5"] and job.skipped_bad == 1
-        assert len(st["servers"]) == 1, "no server was bought on the bad block's IP"
+        assert [k.ipv4[0] for k in job.kept] == ["94.103.80.11"], job.log
+        assert len(st["servers"]) == 1
     finally:
         await srv.close()
 

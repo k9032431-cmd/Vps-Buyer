@@ -275,8 +275,6 @@ def _admin_rows(data: dict, total: int) -> list[list[Btn]]:
         rows.append([Btn(text=f"📌 Сохранить для пользователей · {total}", callback_data="buy:ipsave")])
     if data.get("preset"):
         rows.append([Btn(text="🗑 Убрать подсети пользователей", callback_data="buy:ipunsave")])
-    if any(p.get("failed") for p in data.get("pools") or []):
-        rows.append([Btn(text="♻️ Сбросить отметки нерабочих блоков", callback_data="buy:ipreset")])
     if data.get("pools") or data.get("custom"):
         rows.append([Btn(text=f"📄 Все IP файлом{' · выбранные' if total else ''}", callback_data="buy:ipexport")])
     return rows
@@ -381,21 +379,6 @@ async def ip_export(cb: CallbackQuery, state: FSMContext, bot: Bot):
             pass
 
 
-@router.callback_query(F.data == "buy:ipreset")
-async def ip_reset_checks(cb: CallbackQuery, state: FSMContext):
-    """Blocks marked 🚫 by failed checks get a clean slate (e.g. the check failed for a passing reason)."""
-    if not is_admin(cb.from_user.id):
-        return await cb.answer("⛔ Только для админа", show_alert=True)
-    data = await state.get_data()
-    if "pools" not in data:
-        return await cb.answer("🔁 Начните покупку заново", show_alert=True)
-    n = await db.reset_check_stats(data["provider"], data["region"])
-    pools = [{**p, "failed": 0} for p in data["pools"]]
-    await state.update_data(pools=pools)
-    await cb.answer(f"♻️ Сброшено блоков: {n} — бот снова будет их проверять", show_alert=True)
-    await render_ip_screen(cb.message, state, edit=True)
-
-
 @router.callback_query(F.data.in_({"buy:ipsave", "buy:ipunsave"}))
 async def ip_save_preset(cb: CallbackQuery, state: FSMContext, bot: Bot):
     if not is_admin(cb.from_user.id):
@@ -491,20 +474,12 @@ def _pool_checks(prefix: str, stats: dict[str, list[int]]) -> tuple[int, int]:
 
 
 def _work_mark(p: dict) -> str:
-    """🟢 checks passed here before · 🚫 only failed · "" unknown."""
-    if p.get("passed"):
-        return "🟢"
-    if p.get("failed", 0) >= 2:
-        return "🚫"
-    return ""
+    """🟢 checks passed here before · "" unknown."""
+    return "🟢" if p.get("passed") else ""
 
 
 def _work_note(p: dict) -> str:
-    if p.get("passed"):
-        return f" · 🟢 рабочих {p['passed']}"
-    if p.get("failed", 0) >= 2:
-        return " · 🚫 не проходит"
-    return ""
+    return f" · 🟢 рабочих {p['passed']}" if p.get("passed") else ""
 
 
 def _subnet_mode(pools: list[dict]) -> bool:
@@ -1322,8 +1297,7 @@ def _progress_text(job: PurchaseJob, done: bool = False, label: str = "") -> str
     text = f"{head}\n\n📍 {hd.quote(label or job.region)}\n"
     text += f"🎯 Ищем: {_wanted(job.prefixes, job.hide_prefixes) if job.hide_prefixes else prefixes_text(job.prefixes, 10) if job.prefixes else '🌐 любой IP'}\n"
     if job.check_url:
-        text += f"🔎 Проверено: <b>{job.checked}</b>"
-        text += f"   ⏭ Пропущено (нерабочие блоки): <b>{job.skipped_bad}</b>\n" if job.skipped_bad else "\n"
+        text += f"🔎 Проверено: <b>{job.checked}</b>\n"
     if job.ports_checked:
         text += f"⚡ IP проверено без сервера: <b>{job.ports_checked}</b>   🎯 В подсетях: <b>{job.port_matches}</b>\n"
     text += (f"✅ Готово: <b>{len(job.kept)}/{job.count}</b>   "

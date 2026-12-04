@@ -72,7 +72,6 @@ class PurchaseJob:
     # check results per /24 block: {"95.182.87": [passed, failed]} — earlier purchases + this one
     block_stats: dict = field(default_factory=dict)
     check_results: list = field(default_factory=list)  # (block, passed) found in this purchase
-    skipped_bad: int = 0                         # servers / IPs dropped at once because their block fails
     max_port_attempts: int = 0   # 0 = no limit
     port_parallel: int = 10
     kept: list[Server] = field(default_factory=list)
@@ -96,21 +95,14 @@ class PurchaseJob:
     task: asyncio.Task | None = field(default=None, repr=False, compare=False)  # the running purchase
 
 
-BAD_BLOCK_FAILS = 3  # a /24 with this many failed checks and no pass is skipped without checking
-
-
-def block_is_bad(job: "PurchaseJob", ip: str) -> bool:
-    if not job.check_url:
-        return False
-    passed, failed = job.block_stats.get(ip.rsplit(".", 1)[0], (0, 0))
-    return passed == 0 and failed >= BAD_BLOCK_FAILS
-
-
 def _remember_check(job: "PurchaseJob", ip: str, passed: bool) -> None:
+    """Only passes are remembered (🟢 working subnets); a failed check never marks a block as bad."""
+    if not passed:
+        return
     block = ip.rsplit(".", 1)[0]
     stats = job.block_stats.setdefault(block, [0, 0])
-    stats[0 if passed else 1] += 1
-    job.check_results.append((block, passed))
+    stats[0] += 1
+    job.check_results.append((block, True))
 
 
 def ip_matches(ip: str, prefixes: str | list[str]) -> bool:
@@ -293,9 +285,7 @@ async def _hunt_ports(client, job: PurchaseJob, progress, building: set | None =
                     job.seen.append(ip)
                 if ip and ip_matches(ip, job.prefixes):
                     job.port_matches += 1
-                    if block_is_bad(job, ip) or ip in job.failed_ips:
-                        job.skipped_bad += 1
-                if (ip and ip_matches(ip, job.prefixes) and not block_is_bad(job, ip) and ip not in job.failed_ips
+                if (ip and ip_matches(ip, job.prefixes) and ip not in job.failed_ips
                         and need() > 0):
                     job.log.append(f"🎯 {_code(ip)} — нашёлся, покупаю сервер")
                     if building is None:
@@ -440,10 +430,6 @@ async def _try_server(client, job: PurchaseJob) -> None:
             good = state.ipv4[0] if state.ipv4 else None
         if good and good in job.failed_ips:
             good, reason = None, "уже не прошёл проверку"
-            job.skipped_bad += 1
-        if good and block_is_bad(job, good):
-            good, reason = None, "блок не проходит проверку"
-            job.skipped_bad += 1
         if good and state.status != "ERROR" and len(job.kept) < job.count and not job.cancelled:
             if state.status != "ACTIVE":
                 state = await client.wait_active(job.region, srv.id, job.active_timeout)
@@ -451,10 +437,7 @@ async def _try_server(client, job: PurchaseJob) -> None:
                 state.admin_pass = state.admin_pass or srv.admin_pass
                 state.ipv4 = [good] + [ip for ip in state.ipv4 if ip != good]
                 works = True
-                if block_is_bad(job, good):
-                    works, reason = False, "блок не проходит проверку"
-                    job.skipped_bad += 1
-                elif job.check_url:
+                if job.check_url:
                     job.log.append(f"🔎 {_code(good)} — проверяю…")
                     works, _why = await _check(client, job, state, good)  # details stay in the bot's log
                     reason = _fail_reason(job, good)
@@ -490,41 +473,12 @@ async def _release_held(client, job: PurchaseJob) -> None:
         job.log.append(f"🗑 Удалены удержанные серверы: {sum(results)} из {len(held)}")
 
 
-def _all_chosen_bad(job: PurchaseJob) -> bool:
-    """Every /24 block of the chosen subnets already failed the check (and none passed): nothing to find."""
-    if not job.check_url or not job.prefixes:
-        return False
-    blocks = []
-    for prefix in job.prefixes:
-        if "/" in prefix:
-            net = ipaddress.ip_network(prefix, strict=False)
-            if net.prefixlen < 20:
-                return False  # too wide to judge
-            blocks += [str(net.network_address + i * 256).rsplit(".", 1)[0]
-                       for i in range(max(1, net.num_addresses // 256))]
-        else:
-            parts = prefix.rstrip(".#").split(".")
-            if len(parts) < 3:
-                return False
-            blocks.append(".".join(parts[:3]))
-    return all(block_is_bad(job, b + ".1") for b in blocks)
-
-
 async def run_purchase(client, job: PurchaseJob,
                        on_progress: Callable[[PurchaseJob], Awaitable[None]]) -> PurchaseJob:
     if hasattr(client, "wanted_flavor") and job.flavor:
         client.wanted_flavor = job.flavor  # Hetzner: take IPs in a datacenter that sells this tariff
-    if _all_chosen_bad(job):
-        job.error = ("В этой локации сейчас нет рабочих IP — выберите другую локацию или напишите админу."
-                     if job.hide_prefixes else
-                     "Все выбранные подсети уже не проходят проверку — здесь рабочих IP не найти. "
-                     "Выберите другие блоки (🟢 — рабочие) или другую локацию.")
-        job.log.append(f"❗ {html.escape(job.error)}")
-        await on_progress(job)
-        return job
     if _reserve_targets(client, job) and job.prefixes:
         job.mode = "ports"
-        # rounds: hunt IPs on free ports → buy servers on them → (check) — until enough servers are kept
         # hunt IPs on free ports; a server is bought on each matching IP at once while the hunt goes on
         building: set = set()
         try:

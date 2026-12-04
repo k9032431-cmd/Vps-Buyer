@@ -353,7 +353,7 @@ async def check_stats(provider: str, region: str) -> dict[str, list[int]]:
     async with aiosqlite.connect(config.db_path) as db:
         rows = await (await db.execute("SELECT block, passed, failed FROM check_blocks WHERE provider=? AND region=?",
                                        (provider, region))).fetchall()
-    return {b: [p, f] for b, p, f in rows}
+    return {b: [p, 0] for b, p, f in rows}  # failed checks no longer mark a block as bad
 
 
 async def add_check_results(provider: str, region: str, results: list[tuple[str, bool]]) -> None:
@@ -361,6 +361,8 @@ async def add_check_results(provider: str, region: str, results: list[tuple[str,
         return
     async with aiosqlite.connect(config.db_path) as db:
         for block, passed in results:
+            if not passed:
+                continue  # only working subnets are remembered
             await db.execute(
                 "INSERT INTO check_blocks (provider, region, block, passed, failed) VALUES (?,?,?,?,?) "
                 "ON CONFLICT(provider, region, block) DO UPDATE SET passed=passed+excluded.passed, "

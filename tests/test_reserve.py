@@ -342,20 +342,22 @@ async def failed_ip_not_rebought():
     assert any("не прошёл проверку" in line for line in j.log)
 
 
-async def all_bad_blocks():
-    """Every chosen block already failed the check: stop at once with an explanation, buy nothing."""
+async def old_bad_blocks():
+    """Blocks that failed the check before are not skipped: the purchase goes on and checks them again."""
+    from bot import checker
     c = FakeReserve(["45.82.31.237"], ["1.1.1.1"])
     j = job(["45.82.31"])
     j.check_url, j.block_stats = "https://example.invalid/", {"45.82.31": [0, 3]}
-    await run_purchase(c, j, nothing)
-    assert j.error and "не проходят проверку" in j.error and not c.ports and not c.created
-    j2 = job(["45.82.31", "45.82.32"])  # another block is still unknown → go on
-    j2.check_url, j2.block_stats = "https://example.invalid/", {"45.82.31": [0, 3]}
-    from bot.buyer import _all_chosen_bad
-    assert not _all_chosen_bad(j2)
-    j3 = job(["45.82.30.0/23"])
-    j3.check_url, j3.block_stats = "x", {"45.82.30": [0, 3], "45.82.31": [0, 3]}
-    assert _all_chosen_bad(j3)
+    orig = checker.check_server
+
+    async def passes(ip, url, **kw):
+        return True, ""
+    checker.check_server = passes
+    try:
+        await run_purchase(c, j, nothing)
+    finally:
+        checker.check_server = orig
+    assert not j.error and [k.ipv4[0] for k in j.kept] == ["45.82.31.237"], j.log
 
 
 async def scenario():
@@ -377,7 +379,7 @@ async def scenario():
         await reused_ip()
         await always_failing()
         await failed_ip_not_rebought()
-        await all_bad_blocks()
+        await old_bad_blocks()
         await reused_ip_limited()
     finally:
         buyer.BUSY_WAIT = orig_wait
