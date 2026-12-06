@@ -148,7 +148,7 @@ async def hetzner_scenario():
         async with hetzner.HetznerClient("t", str(srv.make_url("/v1"))) as c:
             s1 = await c.create_server("fsn1", "k", fl[0], "67794396", None, 10, ssh_key=PUB, extra_keys=[BOT])
         b = st["created"][-1]
-        assert b["ssh_keys"] == [70, 71] and "user_data" not in b and s1.admin_pass is None
+        assert b["ssh_keys"] == [70, 71] and "ufw disable" in b["user_data"] and "PasswordAuthentication" not in b["user_data"] and s1.admin_pass is None
     finally:
         await srv.close()
 
@@ -275,6 +275,16 @@ def linode_app(ips):
             return ok({})
         return ok({"id": lid, "label": "x", "status": "running", "ipv4": [st["inst"][lid], "192.168.1.5"]})
     a.router.add_route("*", "/v4/linode/instances/{id}", one)
+
+    async def firewalls(req):
+        if req.method == "GET":
+            return ok({"data": list(st["fw"].values()), "page": 1, "pages": 1})
+        b = await req.json()
+        fw = {"id": 900 + len(st["fw"]), "label": b["label"], "status": "enabled", "rules": b["rules"]}
+        st["fw"][fw["id"]] = fw
+        return ok(fw)
+    st["fw"] = {}
+    a.router.add_route("*", "/v4/networking/firewalls", firewalls)
     return a, st
 
 
@@ -296,6 +306,12 @@ async def linode_scenario():
         assert [k.ipv4 for k in job.kept] == [["172.104.5.5"]] and st["deleted"] == [70], "private IPs ignored"
         b = st["created"][0]
         assert len(b["root_pass"]) == 24 and b["authorized_keys"] == [BOT] and job.kept[0].admin_pass == st["created"][1]["root_pass"]
+        # every port open: our ACCEPT-all Cloud Firewall (made once) and the first-boot script
+        assert len(st["fw"]) == 1 and st["fw"][900]["rules"]["inbound_policy"] == "ACCEPT"
+        assert all(x["firewall_id"] == 900 for x in st["created"])
+        import base64
+        script = base64.b64decode(b["metadata"]["user_data"]).decode()
+        assert "-P INPUT ACCEPT" in script and "ip6tables" in script and "PermitRootLogin yes" in script
     finally:
         await srv.close()
 
@@ -339,6 +355,26 @@ def civo_app():
         return ok({"id": "inst-1", "hostname": "x", "status": "ACTIVE", "public_ip": "74.220.2.2",
                    "initial_password": "civo-pass"})
     a.router.add_route("*", "/v2/instances/{id}", one)
+
+    # our firewall is already there but was left with the TCP rule only
+    st["fw"] = [{"id": "fw-1", "name": "vps-buyer-allow-all", "network_id": "net-def"},
+                {"id": "fw-0", "name": "default-default", "network_id": "net-def"}]
+    st["rules"] = {"fw-1": [{"protocol": "tcp", "start_port": "1", "end_port": "65535", "direction": "ingress",
+                             "action": "allow"}]}
+
+    async def firewalls(req):
+        if req.method == "GET":
+            return ok(st["fw"])
+        raise AssertionError("no new firewall: ours exists")
+    a.router.add_route("*", "/v2/firewalls", firewalls)
+
+    async def rules(req):
+        fid = req.match_info["id"]
+        if req.method == "GET":
+            return ok(st["rules"].get(fid, []))
+        st["rules"].setdefault(fid, []).append(await req.json())
+        return ok({"result": "success"})
+    a.router.add_route("*", "/v2/firewalls/{id}/rules", rules)
     return a, st
 
 
@@ -360,6 +396,9 @@ async def civo_scenario():
         b = st["created"][0]
         assert (b["network_id"], b["template_id"], b["initial_user"], b["ssh_key_id"]) == ("net-def", "img-1", "root", "key-9")
         assert BOT in b["script"] and PUB not in b["script"], "one key by id, the bot key by script"
+        assert b["firewall_id"] == "fw-1", "every port open: our allow-all firewall"
+        assert sorted(r["protocol"] for r in st["rules"]["fw-1"]) == ["icmp", "tcp", "udp"], "missing rules added"
+        assert "-P INPUT ACCEPT" in b["script"]
         assert job.kept[0].ipv4 == ["74.220.2.2"] and set(st["regions_seen"]) == {"LON1"}
     finally:
         await srv.close()

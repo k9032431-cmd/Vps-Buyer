@@ -122,7 +122,9 @@ async def timeweb_scenario():
             assert st["deleted"] == [1000, 1002]
             body = st["created"][0]
             assert body == {"name": body["name"], "preset_id": 2447, "os_id": 79, "availability_zone": "spb-3",
-                            "is_ddos_guard": False}
+                            "is_ddos_guard": False, "cloud_init": body["cloud_init"]}
+            assert "-P INPUT ACCEPT" in body["cloud_init"] and "PermitRootLogin" not in body["cloud_init"], \
+                "every port open; Timeweb's own root password stays as is"
     finally:
         await srv.close()
 

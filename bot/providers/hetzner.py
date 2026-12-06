@@ -14,7 +14,8 @@ import aiohttp
 
 from ..config import config
 from . import geofeed
-from .base import Flavor, Image, IpPool, ProviderError, RegionStatus, Server, merge_scripts, ssh_key_script
+from .base import (Flavor, Image, IpPool, ProviderError, RegionStatus, Server, merge_scripts, open_access_script,
+                   ssh_key_script)
 from .hostvds import make_password, password_script
 
 API_URL = "https://api.hetzner.cloud/v1"
@@ -263,10 +264,10 @@ class HetznerClient:
             body["ssh_keys"] = ids
         # The password is ours (set on first boot): with any SSH key in the request Hetzner sets none.
         # Keys that could not be uploaded are installed by the same script.
-        script = merge_scripts(password_script(password) if password else None,
+        # the same first-boot script opens every port on the server (no firewall is attached by the bot)
+        script = merge_scripts(password_script(password) if password else open_access_script(False),
                                ssh_key_script(keys) if keys and not ids else None)
-        if password or (keys and not ids):
-            body["user_data"] = script
+        body["user_data"] = script
         try:
             data = await self._request("POST", "/servers", body)
         except ProviderError as e:

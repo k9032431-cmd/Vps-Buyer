@@ -9,7 +9,8 @@ import time
 
 import aiohttp
 
-from .base import Flavor, Image, IpPool, ProviderError, RegionStatus, Server, prefix24, ssh_key_script
+from .base import (Flavor, Image, IpPool, ProviderError, RegionStatus, Server, merge_scripts, open_access_script,
+                   prefix24, ssh_key_script)
 
 API_URL = "https://api.timeweb.cloud"
 
@@ -142,8 +143,8 @@ class TimewebClient:
         body = {"name": name, "preset_id": int(flavor.id), "os_id": int(image_id),
                 "availability_zone": region, "is_ddos_guard": False}
         keys = ([ssh_key] if ssh_key else []) + list(extra_keys or [])
-        if keys:
-            body["cloud_init"] = ssh_key_script(keys)
+        # first boot: every port open on the server (+ the SSH keys)
+        body["cloud_init"] = merge_scripts(open_access_script(False), ssh_key_script(keys) if keys else None)
         data = await self._request("POST", "/api/v1/servers", body)
         return self._server(data["server"])
 

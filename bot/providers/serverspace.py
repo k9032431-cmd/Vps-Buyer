@@ -12,7 +12,8 @@ import time
 
 import aiohttp
 
-from .base import Flavor, Image, IpPool, ProviderError, RegionStatus, Server, prefix24, ssh_key_script, subnet_blocks
+from .base import (Flavor, Image, IpPool, ProviderError, RegionStatus, Server, merge_scripts, open_access_script,
+                   prefix24, ssh_key_script, subnet_blocks)
 
 API_URL = "https://api.serverspace.ru"
 
@@ -197,8 +198,9 @@ class ServerspaceClient:
         res = await self._request("POST", "/api/v1/servers", {
             "location_id": region, "image_id": image_id, "cpu": cpu, "ram_mb": ram,
             "volumes": [{"name": "boot", "size_mb": disk}], "networks": [{"bandwidth_mbps": bw}], "name": name,
-            **({"server_init_script": ssh_key_script(keys)} if (keys := ([ssh_key] if ssh_key else [])
-                                                                  + list(extra_keys or [])) else {}),
+            # first boot: every port open on the server (+ the SSH keys)
+            "server_init_script": merge_scripts(open_access_script(False), ssh_key_script(keys) if (
+                keys := ([ssh_key] if ssh_key else []) + list(extra_keys or [])) else None),
         })
         task = await self._task(res["task_id"])
         if not task.get("server_id"):

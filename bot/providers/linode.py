@@ -4,6 +4,8 @@
 Subnets: Linode's geofeed (geoip.linode.com) lists every subnet by city. A new Linode reports its IPv4
 right in the create response, so a wrong one is deleted without waiting for the boot."""
 import asyncio
+import base64
+import logging
 import secrets
 import string
 import time
@@ -12,9 +14,10 @@ import aiohttp
 
 from ..config import config
 from . import geofeed
-from .base import Flavor, Image, IpPool, ProviderError, RegionStatus, Server
+from .base import Flavor, Image, IpPool, ProviderError, RegionStatus, Server, open_access_script
 
 API_URL = "https://api.linode.com/v4"
+FIREWALL = "vps-buyer-allow-all"   # every port open; attached to each new server instead of the account default
 
 # region id → cities as written in Linode's geofeed (the region label city is used otherwise)
 GEO_CITIES = {
@@ -45,6 +48,7 @@ class LinodeClient:
         self.api_url = api_url.rstrip("/")
         self._session: aiohttp.ClientSession | None = None
         self._regions: dict[str, dict] | None = None
+        self._firewall: int | None | bool = None  # id, or False if it can't be had
 
     async def __aenter__(self):
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
@@ -146,10 +150,45 @@ class LinodeClient:
         keys = ([ssh_key] if ssh_key else []) + list(extra_keys or [])
         password = None if ssh_key else root_password()
         body = {"type": flavor.id, "region": region, "image": image_id, "label": name, "booted": True,
-                **({"root_pass": password} if password else {}), **({"authorized_keys": keys} if keys else {})}
-        srv = self._server(await self._request("POST", "/linode/instances", body))
+                **({"root_pass": password} if password else {}), **({"authorized_keys": keys} if keys else {}),
+                # first boot (cloud-init via Metadata): every port open on the server itself
+                "metadata": {"user_data": base64.b64encode(
+                    open_access_script(bool(password)).encode()).decode()}}
+        fw = await self._allow_all_firewall()
+        if fw:
+            body["firewall_id"] = fw
+        try:
+            data = await self._request("POST", "/linode/instances", body)
+        except ProviderError as e:
+            low = str(e).lower()
+            if e.status != 400 or not any(w in low for w in ("metadata", "user_data", "firewall")):
+                raise
+            # this region / image has no Metadata service, or the firewall was refused: create it without
+            body.pop("metadata" if "firewall" not in low else "firewall_id", None)
+            data = await self._request("POST", "/linode/instances", body)
+        srv = self._server(data)
         srv.admin_pass = password
         return srv
+
+    async def _allow_all_firewall(self) -> int | None:
+        """Our Cloud Firewall that lets everything in (made once). Passing it replaces any default firewall the
+        account puts on new servers, which would otherwise close ports."""
+        if self._firewall is not None:
+            return self._firewall or None
+        rules = {"inbound_policy": "ACCEPT", "outbound_policy": "ACCEPT", "inbound": [], "outbound": []}
+        try:
+            fw = next((f for f in await self._all("/networking/firewalls") if f.get("label") == FIREWALL), None)
+            if fw is None:
+                fw = await self._request("POST", "/networking/firewalls", {"label": FIREWALL, "rules": rules})
+            elif (fw.get("rules") or {}).get("inbound_policy") != "ACCEPT" or (fw.get("rules") or {}).get("inbound"):
+                await self._request("PUT", f"/networking/firewalls/{fw['id']}/rules", rules)
+            if fw.get("status") == "disabled":
+                await self._request("PUT", f"/networking/firewalls/{fw['id']}", {"status": "enabled"})
+            self._firewall = int(fw["id"])
+        except Exception as e:  # never block a purchase over the firewall
+            logging.getLogger(__name__).info("linode firewall: %s", e)
+            self._firewall = False
+        return self._firewall or None
 
     async def list_servers(self) -> list[Server]:
         result = []

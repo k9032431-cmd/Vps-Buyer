@@ -145,11 +145,23 @@ def merge_scripts(*scripts: str | None) -> str:
     return "\n".join(["#!/bin/bash", *body])
 
 
+# every inbound port open on the server itself: ufw, firewalld, iptables / nftables rules (and their restore
+# services, so a reboot does not bring them back)
+OPEN_PORTS = [
+    "ufw disable >/dev/null 2>&1 || true",
+    "for u in firewalld nftables netfilter-persistent iptables ip6tables; do "
+    "systemctl disable --now $u >/dev/null 2>&1 || true; done",
+    "for t in iptables ip6tables; do command -v $t >/dev/null 2>&1 && { $t -P INPUT ACCEPT; $t -P FORWARD ACCEPT; "
+    "$t -P OUTPUT ACCEPT; $t -F; $t -X; } >/dev/null 2>&1; done",
+    "command -v nft >/dev/null 2>&1 && nft flush ruleset >/dev/null 2>&1 || true",
+]
+
+
 def open_access_script(password_login: bool) -> str:
-    """First-boot script: switch off the OS firewall (ufw) so every port is reachable and, for password
+    """First-boot script: switch off the OS firewall (all ports reachable, see OPEN_PORTS) and, for password
     servers, make sure root can log in with a password — some images (DigitalOcean with SSH keys in the
     order, cloud-init's 50-cloud-init.conf…) turn password logins off. Runs after cloud-init is done."""
-    lines = ["#!/bin/bash", "(sleep 20", "ufw disable >/dev/null 2>&1 || true"]
+    lines = ["#!/bin/bash", "(sleep 20", *OPEN_PORTS]
     if password_login:
         lines += [
             "mkdir -p /etc/ssh/sshd_config.d",

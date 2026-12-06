@@ -24,9 +24,9 @@ def run(script: str) -> dict:
     (ssh / "sshd_config.d").mkdir()
     (ssh / "sshd_config.d" / "50-cloud-init.conf").write_text("PasswordAuthentication no\n")
     log = tmp / "calls.log"
-    for cmd in ("chpasswd", "chage", "passwd", "ufw", "systemctl", "service", "sleep"):
+    for cmd in ("chpasswd", "chage", "passwd", "ufw", "systemctl", "service", "sleep", "iptables", "ip6tables", "nft"):
         f = bin_ / cmd
-        f.write_text(f'#!/bin/bash\necho "{cmd} $*" >> {log}\n' + (f"cat >> {log}\necho >> {log}\n" if cmd == "chpasswd" else ""))
+        f.write_text(f'#!/bin/bash\necho "{cmd} $*" >> {log}\n' + (f'printf "%s\\n" "$(cat)" >> {log}\n' if cmd == "chpasswd" else ""))
         f.chmod(f.stat().st_mode | stat.S_IEXEC)
     script = script.replace("/etc/ssh", str(ssh)).replace("/root/.ssh", str(root / ".ssh"))
     (tmp / "s.sh").write_text(script)
@@ -36,7 +36,9 @@ def run(script: str) -> dict:
     subprocess.run(["bash", str(tmp / "s.sh")], env=env, check=True, timeout=20)
     subprocess.run(["bash", "-c", "wait; sleep 0"], env=env)  # background parts finish fast with stub sleep
     for _ in range(100):  # the script's "( … ) &" parts run detached
-        if log.exists() and "systemctl restart" in log.read_text():
+        done = log.read_text() if log.exists() else ""
+        if ("nft flush" in done and ("systemctl restart" in done or "systemctl restart" not in script)
+                and ("passwd -u" in done or "chpasswd" not in script)):
             break
         subprocess.run(["/bin/sleep", "0.05"])
     calls = log.read_text() if log.exists() else ""
@@ -52,9 +54,16 @@ def password_set(calls: str) -> bool:
     return bool(line) and sha512_crypt.verify(PW, line.split(":", 1)[1])
 
 
+def assert_ports_open(calls: str, name: str):
+    for want in ("systemctl disable --now firewalld", "systemctl disable --now netfilter-persistent",
+                 "iptables -P INPUT ACCEPT", "iptables -F", "ip6tables -P INPUT ACCEPT", "nft flush ruleset"):
+        assert want in calls, f"{name}: «{want}» missing — some ports may stay closed\n{calls}"
+
+
 def check_password_server(r: dict, name: str):
     assert password_set(r["calls"]), f"{name}: root password not set\n{r['calls']}"
     assert "ufw disable" in r["calls"], f"{name}: ufw not switched off"
+    assert_ports_open(r["calls"], name)
     assert "PasswordAuthentication yes" in r["dropin"] and "PermitRootLogin yes" in r["dropin"], name
     assert "PasswordAuthentication yes" in r["main"] and "PermitRootLogin yes" in r["main"], name
     assert "PasswordAuthentication yes" in r["cloud"], f"{name}: cloud-init still turns passwords off"
@@ -80,6 +89,7 @@ def test_first_boot():
     # … and with your own key only the firewall goes, password logins stay as the image has them
     r = run(base.open_access_script(False))
     assert "ufw disable" in r["calls"] and not r["dropin"] and "PasswordAuthentication no" in r["main"]
+    assert_ports_open(r["calls"], "key-only server")
 
 
 if __name__ == "__main__":

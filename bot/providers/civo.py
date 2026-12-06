@@ -9,6 +9,7 @@ address is known at once, and an instance created with reserved_ipv4 = that addr
 IP — so a server is bought only for IPs from the chosen blocks. A reserved IP outlives its instance, so
 delete_server removes it too."""
 import asyncio
+import logging
 import time
 
 import aiohttp
@@ -16,6 +17,7 @@ import aiohttp
 from .base import Flavor, Image, IpPool, ProviderError, RegionStatus, Server, merge_scripts, open_access_script, prefix24, ssh_key_script
 
 API_URL = "https://api.civo.com/v2"
+FIREWALL = "vps-buyer-allow-all"   # every port open; given to each new server instead of the network default
 CITIES = {"LON1": ("GB", "Лондон"), "NYC1": ("US", "Нью-Йорк"), "FRA1": ("DE", "Франкфурт"),
           "PHX1": ("US", "Финикс"), "MUM1": ("IN", "Мумбаи")}
 
@@ -34,6 +36,7 @@ class CivoClient:
         self._regions_of: dict[str, str] = {}   # instance id → region (GET/DELETE need it)
         self._ips: dict[str, str] = {}          # reserved IP id → address
         self._reserved_of: dict[str, str] = {}  # instance id → reserved IP id
+        self._firewalls: dict[str, str | None] = {}  # (region, network) → our firewall id (None: can't have one)
 
     async def __aenter__(self):
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
@@ -186,6 +189,9 @@ class CivoClient:
             raise ProviderError("Civo: в регионе нет сети по умолчанию")
         body = {"hostname": name, "size": flavor.id, "region": region, "network_id": net["id"],
                 "template_id": image_id, "public_ip": "create", "initial_user": "root", "count": 1}
+        fw = await self._allow_all_firewall(region, net["id"])
+        if fw:
+            body["firewall_id"] = fw
         if port_id:  # build the server on the reserved IP we found
             body["reserved_ipv4"] = self._ips.get(port_id) or port_id
         key_id = await self._key_id(ssh_key) if ssh_key else None
@@ -201,6 +207,38 @@ class CivoClient:
         if ssh_key:
             srv.admin_pass = None
         return srv
+
+    async def _allow_all_firewall(self, region: str, network_id: str) -> str | None:
+        """Our firewall that lets every TCP/UDP port and ping in (made once per network)."""
+        key = f"{region}/{network_id}"
+        if key in self._firewalls:
+            return self._firewalls[key]
+        fw_id = None
+        try:
+            found = await self._request("GET", "/firewalls", params={"region": region})
+            found = found.get("items", found) if isinstance(found, dict) else found
+            fw = next((f for f in found or [] if f.get("name") == FIREWALL and f.get("network_id") == network_id), None)
+            fw_id = fw["id"] if fw else (await self._request("POST", "/firewalls", {
+                "name": FIREWALL, "region": region, "network_id": network_id, "create_rules": False}))["id"]
+            # rules checked every time: a firewall left without them would close every port
+            rules = await self._request("GET", f"/firewalls/{fw_id}/rules", params={"region": region}) if fw else []
+            rules = rules.get("items", rules) if isinstance(rules, dict) else rules
+            have = {str(x.get("protocol", "")).lower() for x in rules or []
+                    if x.get("direction", "ingress") == "ingress" and x.get("action", "allow") == "allow"
+                    and (x.get("protocol") == "icmp" or (str(x.get("start_port")) == "1"
+                                                         and str(x.get("end_port")) == "65535"))}
+            for proto, ports in (("tcp", ("1", "65535")), ("udp", ("1", "65535")), ("icmp", (None, None))):
+                if proto in have:
+                    continue
+                await self._request("POST", f"/firewalls/{fw_id}/rules", {
+                    "region": region, "protocol": proto, "direction": "ingress", "action": "allow",
+                    "cidr": ["0.0.0.0/0"], "label": f"all {proto}",
+                    **({"start_port": ports[0], "end_port": ports[1]} if ports[0] else {})})
+        except Exception as e:  # never block a purchase over the firewall: the network default is used
+            logging.getLogger(__name__).info("civo firewall: %s", e)
+            fw_id = None
+        self._firewalls[key] = fw_id
+        return fw_id
 
     async def list_servers(self) -> list[Server]:
         result = []
