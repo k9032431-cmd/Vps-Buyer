@@ -466,6 +466,27 @@ async def blocked_servers(user_id: int) -> set[int]:
     return {r[0] for r in rows}
 
 
+async def unchecked_servers(user_id: int) -> set[int]:
+    """Servers bought without the check («⬜ Без проверки»): never checked, never deleted by the bot."""
+    async with aiosqlite.connect(config.db_path) as db:
+        rows = await (await db.execute(
+            "SELECT m.server_row FROM monitor m JOIN servers s ON s.id = m.server_row "
+            "WHERE s.user_id=? AND m.state='off'", (user_id,))).fetchall()
+    return {r[0] for r in rows}
+
+
+async def find_servers(user_id: int, query: str, limit: int = 20) -> list["ServerRow"]:
+    """The user's saved servers by IP (exact first, then a part of it) or by name."""
+    q = query.strip()
+    like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    async with aiosqlite.connect(config.db_path) as db:
+        rows = await (await db.execute(
+            f"SELECT {_SERVER_COLS} FROM servers WHERE user_id=? AND (ip=? OR ip LIKE ? ESCAPE '\\' "
+            "OR name LIKE ? ESCAPE '\\') ORDER BY (ip=?) DESC, id DESC LIMIT ?",
+            (user_id, q, like, like, q, limit))).fetchall()
+    return [_server(r) for r in rows]
+
+
 async def rename_server(user_id: int, row_id: int, name: str) -> None:
     async with aiosqlite.connect(config.db_path) as db:
         await db.execute("UPDATE servers SET name=? WHERE id=? AND user_id=?", (name, row_id, user_id))

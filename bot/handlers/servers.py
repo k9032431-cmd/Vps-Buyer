@@ -130,10 +130,24 @@ async def servers(cb: CallbackQuery):
         text += f"\n<b>🗂 Без аккаунта</b> · {len(groups[OTHER])}\n"
         buttons.append([Btn(text=f"🗂 Без аккаунта · {len(groups[OTHER])}", callback_data=f"srv:p:{OTHER}")])
     text += f"\n🖥 Всего серверов: <b>{total}</b>\n👇 Откройте аккаунт, чтобы увидеть серверы, пароли и удалить лишние."
+    blocked = await db.blocked_servers(uid)
+    unchecked = await db.unchecked_servers(uid)
+    if blocked:
+        text += f"\n🚫 Заблокированных: <b>{len(blocked)}</b> — удалить можно одной кнопкой ниже."
+    if unchecked:
+        text += f"\n⬜ Куплено без проверки: <b>{len(unchecked)}</b> — бот их не проверяет и не удаляет."
+    if saved:
+        buttons.append([Btn(text="🔎 Найти сервер по IP", callback_data="srv:find")])
+    if blocked:
+        buttons.append([Btn(text=f"🚫 Удалить заблокированные · {len(blocked)}", callback_data="srv:delblk")])
     buttons.append([Btn(text="🔄 Обновить", callback_data="servers")])
     if saved:
         buttons.append([Btn(text="🗑 Удалить все от бота", callback_data="srv:delall")])
     await cb.message.edit_text(text[:4000], reply_markup=kb(*buttons, back("menu", "🏠 Главное меню")))
+
+
+def _mark(row: db.ServerRow, blocked: set[int], unchecked: set[int]) -> str:
+    return "🚫" if row.id in blocked else "⬜" if row.id in unchecked else "🤖"
 
 
 def _leftover(s: Server, known: set[str]) -> bool:
@@ -146,6 +160,7 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
     rows = [r for r in await db.list_servers(uid, limit=1000) if r.account_id == acc.id]
     by_id = {r.server_id: r for r in rows}
     blocked = await db.blocked_servers(uid)
+    unchecked = await db.unchecked_servers(uid)
     known = await db.known_server_ids()  # bought by the bot for anyone
     title = f"☁️ <b>{_name(acc.provider)}</b> · 👤 {hd.quote(acc.username)}\n"
     buttons = []
@@ -163,7 +178,7 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
         for i, s in shown:
             row = by_id.get(s.id)
             ip = s.ipv4[0] if s.ipv4 else "без IP"
-            mark = ("🚫" if row and row.id in blocked else "🤖") if row else "🖥"
+            mark = _mark(row, blocked, unchecked) if row else "🖥"
             title = f"<b>{hd.quote(row.name)}</b> · " if row else ""
             lines.append(f"{mark} {title}<code>{ip}</code>  ·  📍 {hd.quote(s.region or '?')}{_status(s)}")
             buttons.append([Btn(text=_button(row, mark) if row else f"{mark} {ip}  ·  📍 {s.region}"[:60],
@@ -180,6 +195,8 @@ async def _account_view(uid: int, acc: db.Account, reload: bool = True) -> tuple
             legend.append("🤖 — куплен вами через бота (есть пароль)")
         if any(by_id.get(s.id) and by_id[s.id].id in blocked for _, s in shown):
             legend.append("🚫 — IP заблокирован (бот больше не проверяет)")
+        if any(by_id.get(s.id) and by_id[s.id].id in unchecked for _, s in shown):
+            legend.append("⬜ — куплен без проверки (бот его не проверяет и не удаляет)")
         if any(not by_id.get(s.id) for _, s in shown):
             legend.append("🖥 — создан не вами (на сайте провайдера или другим пользователем)")
         if legend:
@@ -328,6 +345,8 @@ async def _card(user_id: int, row: db.ServerRow) -> tuple[str, object]:
              f"🗓 Куплен: {row.created_at[:16]}")
     if row.id in await db.blocked_servers(user_id):
         text += "\n\n🚫 <b>IP заблокирован</b> — бот больше не проверяет этот сервер."
+    elif row.id in await db.unchecked_servers(user_id):
+        text += "\n\n⬜ <b>Куплен без проверки</b> — бот его не проверяет и сам не удаляет."
     rows = []
     if provider == "hostvds":
         text += ("\n\n🛠 <i>Не пускает по SSH? «Восстановить доступ» откроет файрвол и переустановит систему "
@@ -498,3 +517,65 @@ async def do_delete_all(cb: CallbackQuery):
     if failed:
         text += "\n\n" + "\n".join(f"❌ <code>{r.ip}</code>: {hd.quote(humanize(e))}" for r, e in failed)
     await cb.message.edit_text(text[:4000], reply_markup=kb(back("servers", "☁️ К серверам")))
+
+
+# ---------- one tap: delete every blocked server (never the ones bought without the check) ----------
+@router.callback_query(F.data == "srv:delblk")
+async def delete_blocked(cb: CallbackQuery):
+    uid = cb.from_user.id
+    blocked = await db.blocked_servers(uid) - await db.unchecked_servers(uid)
+    rows = [r for r in await db.list_servers(uid, limit=1000) if r.id in blocked]
+    if not rows:
+        return await cb.answer("🚫 Заблокированных серверов нет", show_alert=True)
+    await cb.answer()
+    await cb.message.edit_text(f"⏳ Удаляю заблокированные серверы: {len(rows)}…")
+    errors = await asyncio.gather(*(_delete(uid, r) for r in rows))
+    failed = [(r, e) for r, e in zip(rows, errors) if e]
+    text = f"🚫 <b>Заблокированные удалены:</b> {len(rows) - len(failed)} из {len(rows)}\n"
+    text += "\n".join(f"🗑 <code>{r.ip}</code>" + (f" — ❌ {hd.quote(humanize(e))}" if e else "")
+                      for r, e in zip(rows, errors))
+    text += "\n\n⬜ Серверы, купленные без проверки, не тронуты."
+    await cb.message.edit_text(text[:4000], reply_markup=kb(back("servers", "☁️ К серверам")))
+
+
+# ---------- search by IP ----------
+class Find(StatesGroup):
+    query = State()
+
+
+@router.callback_query(F.data == "srv:find")
+async def find_start(cb: CallbackQuery, state: FSMContext):
+    await state.set_state(Find.query)
+    await cb.message.edit_text("🔎 <b>Поиск сервера</b>\n\nОтправьте IP сервера, например <code>46.62.204.242</code>.\n"
+                               "<i>Можно часть IP или название.</i>",
+                               reply_markup=kb(back("servers", "⬅️ Отмена")))
+    await cb.answer()
+
+
+@router.message(Find.query)
+async def find_result(message: Message, state: FSMContext):
+    import re
+    raw = (message.text or "").strip()
+    ip = re.search(r"\d{1,3}(?:\.\d{1,3}){3}", raw)
+    query = ip.group(0) if ip else raw
+    if not query:
+        return await message.answer("⚠️ Отправьте IP текстом.")
+    uid = message.from_user.id
+    found = await db.find_servers(uid, query)
+    retry = [Btn(text="🔎 Искать ещё", callback_data="srv:find"), Btn(text="☁️ Все серверы", callback_data="servers")]
+    if not found:
+        await state.clear()
+        return await message.answer(f"🤷 <b>Не найдено:</b> <code>{hd.quote(query[:60])}</code>\n\n"
+                                    "Такого сервера нет среди купленных через бота.", reply_markup=kb(retry))
+    await state.clear()
+    exact = [r for r in found if r.ip == query]
+    if len(exact) == 1 or len(found) == 1:
+        row = exact[0] if exact else found[0]
+        text, markup = await _card(uid, row)
+        markup.inline_keyboard.append(retry)
+        return await message.answer("🔎 <b>Найдено</b>\n\n" + text, reply_markup=markup)
+    blocked, unchecked = await db.blocked_servers(uid), await db.unchecked_servers(uid)
+    await message.answer(f"🔎 <b>Найдено: {len(found)}</b> по <code>{hd.quote(query[:60])}</code>\n\n"
+                         + "\n".join(_line(r) for r in found) + "\n\n👇 Откройте сервер, чтобы удалить его.",
+                         reply_markup=kb(*[[Btn(text=_button(r, _mark(r, blocked, unchecked)),
+                                                callback_data=f"srv:{r.id}")] for r in found], retry))
