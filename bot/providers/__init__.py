@@ -3,6 +3,7 @@ from .aeza import AezaClient
 from .base import Flavor, Image, IpPool, ProviderError, RegionStatus, Server
 from .civo import CivoClient
 from .digitalocean import DigitalOceanClient
+from .doprax import DopraxClient
 from .gcore import GcoreClient
 from .gcp import GCPClient
 from .hetzner import HetznerClient
@@ -18,18 +19,18 @@ from .vultr import VultrClient
 # Shown in the bot (buy / accounts menus), in this order.
 PROVIDERS = {"hostvds": "HostVDS", "digitalocean": "DigitalOcean", "hetzner": "Hetzner", "vultr": "Vultr",
              "linode": "Linode", "civo": "Civo", "gcp": "Google Cloud", "ovh": "OVHcloud",
-             "upcloud": "UpCloud", "gcore": "Gcore"}
+             "upcloud": "UpCloud", "gcore": "Gcore", "doprax": "Doprax"}
 # Every provider the bot can still talk to — hidden ones stay so servers bought there can be deleted.
 PROVIDER_NAMES = {**PROVIDERS, "selectel": "Selectel VDS", "timeweb": "Timeweb Cloud", "aeza": "Aeza",
                   "serverspace": "Serverspace"}
 # Providers without a subnet list: blocks are learned from servers and IP scouting.
 SCOUT_PROVIDERS = {"selectel", "timeweb", "aeza", "serverspace", "hetzner", "vultr", "civo", "gcp", "ovh", "upcloud",
-                   "gcore"}
+                   "gcore", "doprax"}
 # Providers that reserve a standalone IP and build a server on it (fast, almost free IP hunting / scouting).
 RESERVE_PROVIDERS = {"hetzner", "vultr", "civo", "gcp", "gcore"}
 # Providers connected with a single API token (stored in Account.password).
 TOKEN_PROVIDERS = {"selectel", "timeweb", "aeza", "serverspace", "digitalocean", "hetzner", "vultr", "linode", "civo",
-                   "gcp", "upcloud", "gcore"}
+                   "gcp", "upcloud", "gcore", "doprax"}
 # Providers whose full subnet list is known up front from a geofeed (prefixes are CIDRs, chosen by mask).
 SUBNET_PROVIDERS = {"digitalocean", "hetzner", "vultr", "linode"}
 # Providers that can put your SSH public key on a new server (Aeza's order API has no way to pass one).
@@ -49,6 +50,7 @@ _CLIENTS = {
     "gcp": lambda t: GCPClient(t),
     "upcloud": lambda t: UpCloudClient(t, config.upcloud_api_url),
     "gcore": lambda t: GcoreClient(t, config.gcore_api_url),
+    "doprax": lambda t: DopraxClient(t, config.doprax_api_url),
 }
 
 
