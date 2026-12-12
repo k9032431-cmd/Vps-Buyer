@@ -185,10 +185,33 @@ async def choose_ip(cb: CallbackQuery, state: FSMContext):
     await cb.message.edit_text(f"⏳ Смотрю свободные IP в <b>{hd.quote(label)}</b>…")
     await cb.answer()
     try:
-        async with await _client_for(cb, state) as client:
-            pools = await client.ip_pools(region)
-    except Exception as e:
-        log.warning("ip_pools failed: %s", e)
+        await _load_ip_screen(cb, state, data, region, label)
+    except Exception:
+        log.exception("IP screen failed for %s %s", data.get("provider"), region)
+        idx = cb.data.split(":")[2]
+        try:
+            await cb.message.edit_text(
+                f"⚠️ <b>{hd.quote(label)}</b>: провайдер долго не отвечает или вернул ошибку.\n\n"
+                "Нажмите «Повторить» через минуту или выберите другой регион.",
+                reply_markup=kb([Btn(text="🔄 Повторить", callback_data=f"buy:reg:{idx}")],
+                                back("buy", "🔁 Начать заново"), back("menu", "🏠 Главное меню")))
+        except Exception:
+            pass
+
+
+IP_POOLS_TIMEOUT = 60
+
+
+async def _fetch_pools(cb: CallbackQuery, state: FSMContext, region: str) -> list[IpPool]:
+    async with await _client_for(cb, state) as client:
+        return await client.ip_pools(region)
+
+
+async def _load_ip_screen(cb: CallbackQuery, state: FSMContext, data: dict, region: str, label: str):
+    try:
+        pools = await asyncio.wait_for(_fetch_pools(cb, state, region), IP_POOLS_TIMEOUT)
+    except Exception as e:  # a slow/broken API must not hang the screen: fall back to what the bot knows
+        log.warning("ip_pools failed: %r", e)
         pools = []
     if data["provider"] in SUBNET_PROVIDERS:
         seen = await db.seen_ips(data["provider"], region)

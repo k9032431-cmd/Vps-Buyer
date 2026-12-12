@@ -94,7 +94,7 @@ class OVHClient(HostVDSClient):
     async def ip_pools(self, region: str) -> list[IpPool]:
         try:
             return await super().ip_pools(region)  # Ext-Net subnets, when OVH shows them
-        except ProviderError:
+        except Exception:  # a broken/slow Ext-Net listing must not block the IP picker
             return []
 
     async def create_port(self, region: str, network_id: str | None, subnet_id: str | None):
