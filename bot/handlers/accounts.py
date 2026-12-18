@@ -126,6 +126,15 @@ TOKEN_HELP = {
                "💡 Через Doprax бот покупает серверы ProVM, OVH, Vultr, DigitalOcean, Scaleway и Gcore — "
                "без отдельных аккаунтов у них. Оплата почасовая. Лимит — 10 серверов одновременно. "
                "Вход только по паролю; все порты бот открывает сам."),
+    "oracle": ("1️⃣ Откройте cloud.oracle.com → аватар справа вверху → <b>My profile</b> (User settings) → "
+               "<b>API keys → Add API key</b>.\n"
+               "2️⃣ Выберите <b>Generate API key pair</b> → <b>Download private key</b> (скачается .pem файл) → "
+               "<b>Add</b>.\n"
+               "3️⃣ Oracle покажет <b>Configuration file preview</b> (строки user=, fingerprint=, tenancy=, "
+               "region=) — скопируйте этот текст и отправьте сюда.\n"
+               "4️⃣ Отправьте сюда <b>.pem файл</b> (как документ) — или его текст.\n\n"
+               "💡 Бот покажет все подсети Oracle в выбранном регионе, берёт сначала только резервный IP и "
+               "создаёт сервер лишь на IP из ваших подсетей. Все порты он открывает сам."),
     "aeza": ("1️⃣ Откройте my.aeza.net → <b>Настройки → API</b>.\n"
              "2️⃣ Создайте API-ключ.\n"
              "3️⃣ Отправьте ключ сюда.\n\n"
@@ -187,8 +196,43 @@ async def add_project(message: Message, state: FSMContext):
     await _save(message, state, data["username"], data["password"], message.text.strip())
 
 
+ORACLE_NAMES = {"user": "user", "fingerprint": "fingerprint", "tenancy": "tenancy", "region": "region",
+                "key": ".pem файл (закрытый ключ)"}
+
+
+async def _add_oracle(message: Message, state: FSMContext, bot: Bot):
+    """Oracle: the config preview and the private key may come in one message or several, in any order."""
+    from ..providers import oracle
+    text = ""
+    if message.document:
+        if message.document.file_size and message.document.file_size > 100_000:
+            return await message.answer("⚠️ Файл слишком большой — нужен .pem ключ или текст конфигурации.")
+        text = (await bot.download(message.document)).read().decode("utf-8", "replace")
+    elif message.text:
+        text = message.text
+    found = oracle.parse_config(text)
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    if not found:
+        return await message.answer("⚠️ Не нашёл здесь ни строк <code>user=…</code>/<code>tenancy=…</code>, "
+                                    "ни закрытого ключа. Отправьте текст Configuration file preview и .pem файл.",
+                                    reply_markup=CANCEL)
+    creds = {**(await state.get_data()).get("oracle", {}), **found}
+    lack = oracle.missing(creds)
+    if lack:
+        await state.update_data(oracle=creds)
+        got = ", ".join(ORACLE_NAMES[k] for k in ORACLE_NAMES if k in creds)
+        return await message.answer(f"✅ Принято: {got}\n\n👉 Ещё нужно: <b>"
+                                    + ", ".join(ORACLE_NAMES[k] for k in lack) + "</b>", reply_markup=CANCEL)
+    await _save(message, state, None, json.dumps(creds), "")
+
+
 @router.message(AddAccount.token)
 async def add_token(message: Message, state: FSMContext, bot: Bot):
+    if (await state.get_data()).get("provider") == "oracle":
+        return await _add_oracle(message, state, bot)
     if message.document:  # Google Cloud: the service account key comes as a .json file
         if message.document.file_size and message.document.file_size > 100_000:
             return await message.answer("⚠️ Файл слишком большой — нужен JSON-ключ сервисного аккаунта.")
