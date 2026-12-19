@@ -11,6 +11,7 @@ import asyncio
 import html
 import ipaddress
 import logging
+import re
 import os
 import secrets
 from dataclasses import dataclass, field
@@ -433,7 +434,8 @@ def _short_why(ok, why: str) -> str:
                         (("ssl", "tls", "certificate"), "ошибка шифрования"),
                         (("unreachable", "no route"), "нет маршрута"), (("без html",), "неверный ответ")):
         if any(w in low for w in words):
-            return text
+            m = re.search(r"http ([1-5]\d\d)", low)  # the status the page answered with, e.g. 403 = blocked
+            return f"{text} (HTTP {m.group(1)})" if m and text == "неверный ответ" else text
     return "нет ответа"
 
 

@@ -33,7 +33,8 @@ def fetch_command(url: str) -> str:
 
 def error_command(url: str) -> str:
     """Why the page did not open (curl's own message, e.g. "Could not resolve host")."""
-    return f"curl -sS -o /dev/null --connect-timeout 8 -m 20 {shlex.quote(url)} 2>&1 | head -c 200"
+    return (f"curl -sS -o /dev/null -w ' HTTP %{{http_code}}' --connect-timeout 8 -m 20 {shlex.quote(url)} 2>&1 "
+            "| head -c 200")
 
 
 def looks_like_html(text: str) -> bool:
