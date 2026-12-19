@@ -42,7 +42,7 @@ def fake_oci(public_ips):
           "subnets": {}, "rt": {"id": "rt1", "routeRules": []},
           "sl": {"id": "sl1", "ingressSecurityRules": [{"protocol": "6", "source": "0.0.0.0/0"}],
                  "egressSecurityRules": []},
-          "signed": 0, "ip_limit": None, "launch_ads": []}
+          "signed": 0, "ip_limit": None, "launch_ads": [], "conflicts": 2}
     a = web.Application()
 
     @web.middleware
@@ -181,6 +181,10 @@ def fake_oci(public_ips):
     # --- instances ---
     async def launch(r):
         b = await r.json()
+        if st["conflicts"] > 0:  # Oracle's usage counter race: gone after a retry or two
+            st["conflicts"] -= 1
+            return err(409, "Conflict", "Conflict while inserting the new tenancyUsageAggregatesEntity with "
+                                        f"tenancyId: {TEN}, limitName: standard-e4-core-count")
         st["launch_ads"].append(b["availabilityDomain"])
         if b["availabilityDomain"].endswith("AD-1"):
             return err(500, "InternalError", "Out of host capacity.")
@@ -309,6 +313,12 @@ async def scenario():
             assert kept.id in st["terminated"] and pid in st["deleted_ips"]
             await c.delete_server("", kept.id)  # already gone: fine
 
+            assert st["conflicts"] == 0  # the conflicts were retried, not taken for a limit
+            from bot.errors import humanize
+            e = oracle.OracleClient._error("POST", "/instances", 409, "Conflict",
+                                           "Conflict while inserting the new tenancyUsageAggregatesEntity, limit x")
+            assert e.status == 429 and "не лимит" in humanize(str(e)), (e.status, humanize(str(e)))
+            assert not _ip_limit(e)
             # out of reserved IPs: a limit error the buyer recognises
             st["ip_limit"] = 0
             try:

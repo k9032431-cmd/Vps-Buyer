@@ -3,6 +3,8 @@ import re
 
 # (words in the raw error, lower case) → what to tell the user
 RULES = [
+    (("usageaggregate",), "Oracle на секунду занят (внутренний конфликт при подсчёте лимитов) — это не лимит, "
+                           "бот повторяет запрос сам."),
     (("unsupported location", "not available in the selected region", "plan is not available",
       "не продаётся"), "Этот тариф сейчас не продаётся в выбранной локации — выберите другой тариф или локацию."),
     (("trial",), "На пробном аккаунте провайдера это недоступно — пополните баланс у провайдера."),

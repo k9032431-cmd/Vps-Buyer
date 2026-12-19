@@ -150,6 +150,15 @@ async def ip_ranges(url: str = RANGES_URL) -> dict[str, list[str]]:
     return result
 
 
+CONFLICT_RETRIES = 6
+
+
+def _usage_conflict(status: int, code: str, msg: str) -> bool:
+    """409 "Conflict while inserting the new tenancyUsageAggregatesEntity…": a race inside Oracle."""
+    low = (msg or "").lower()
+    return (status == 409 or code == "Conflict") and ("usageaggregate" in low or "conflict while inserting" in low)
+
+
 def _flavor_id(shape: str, ocpus: int, gb: int) -> str:
     return f"{shape}|{ocpus}|{gb}"
 
@@ -158,7 +167,7 @@ class OracleClient:
     supports_ports = True     # "ports" here are Reserved Public IPs
     reserves_ips = True
     max_held_ports = 0
-    reserve_parallel = 2
+    reserve_parallel = 1      # parallel creates race in Oracle's usage counter (409 Conflict)
 
     def __init__(self, secret: str, iaas_url: str = IAAS_URL, identity_url: str = IDENTITY_URL,
                  ranges_url: str = RANGES_URL):
@@ -191,7 +200,7 @@ class OracleClient:
         if params:
             url += "?" + urlencode({k: v for k, v in params.items() if v is not None}, quote_via=quote)
         body = jsonlib.dumps(json).encode() if json is not None else (b"" if method in ("POST", "PUT") else None)
-        for attempt in range(4):
+        for attempt in range(CONFLICT_RETRIES):
             headers = sign_headers(self.creds, self._key, method, url, body)
             async with self._session.request(method, URL(url, encoded=True), data=body, headers=headers) as r:
                 text = await r.text()
@@ -209,12 +218,19 @@ class OracleClient:
             if (r.status == 429 or code == "TooManyRequests") and attempt < 3:
                 await asyncio.sleep(3 * (attempt + 1))
                 continue
+            if _usage_conflict(r.status, code, msg) and attempt < CONFLICT_RETRIES - 1:
+                # Oracle's limits service lost a race updating the tenancy's usage counter: a short-lived
+                # error, the same request goes through a few seconds later
+                await asyncio.sleep(4 * (attempt + 1))
+                continue
             raise self._error(method, path, r.status, code, msg)
 
     @staticmethod
     def _error(method: str, path: str, status: int, code: str, msg: str) -> ProviderError:
         text = f"Oracle {method} {path.split('?')[0]} → {status} {code}: {msg}"
         low = msg.lower()
+        if _usage_conflict(status, code, msg):  # still busy after retries: try again later, not a limit
+            return ProviderError(text + " (usageaggregates: Oracle занят, повторю позже)", 429)
         if status == 401 or code == "NotAuthenticated":
             return ProviderError(text + " — проверьте ключ, fingerprint и OCID", 401)
         if code in ("LimitExceeded", "QuotaExceeded") or "limit" in low and "exceed" in low:

@@ -365,7 +365,12 @@ async def _server_on_port(client, job: PurchaseJob, port_id: str, ip: str) -> No
             busy = isinstance(e, ProviderError) and e.status == 429
             if busy and attempt < SERVER_BUSY_RETRIES - 1 and not job.cancelled:
                 if attempt == 0:  # account limit: keep the good IP and wait for a free slot
-                    job.log.append(f"⏳ {_code(ip)} — лимит аккаунта, жду свободное место для сервера")
+                    line = (f"⏳ {_code(ip)} — лимит аккаунта, жду свободное место для сервера"
+                            if "лимит аккаунта" in humanize(str(e)) else
+                            f"⏳ {_code(ip)} — провайдер занят, жду и повторяю")
+                    if not job.hide_prefixes and detail(str(e)):  # the admin: which limit exactly
+                        line += f"\n<i>{html.escape(detail(str(e)))}</i>"
+                    job.log.append(line)
                 await asyncio.sleep(BUSY_WAIT)
                 continue
             await client.delete_port(job.region, port_id)
