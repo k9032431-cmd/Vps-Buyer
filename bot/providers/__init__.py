@@ -1,6 +1,7 @@
 from ..config import config
 from .aeza import AezaClient
 from .base import Flavor, Image, IpPool, ProviderError, RegionStatus, Server
+from .cherry import CherryClient
 from .civo import CivoClient
 from .digitalocean import DigitalOceanClient
 from .doprax import DopraxClient
@@ -20,7 +21,8 @@ from .vultr import VultrClient
 # Shown in the bot (buy / accounts menus), in this order.
 PROVIDERS = {"hostvds": "HostVDS", "digitalocean": "DigitalOcean", "hetzner": "Hetzner", "vultr": "Vultr",
              "linode": "Linode", "civo": "Civo", "gcp": "Google Cloud", "ovh": "OVHcloud",
-             "upcloud": "UpCloud", "gcore": "Gcore", "doprax": "Doprax", "oracle": "Oracle Cloud"}
+             "upcloud": "UpCloud", "gcore": "Gcore", "doprax": "Doprax", "oracle": "Oracle Cloud",
+             "cherry": "Cherry Servers"}
 # Every provider the bot can still talk to — hidden ones stay so servers bought there can be deleted.
 PROVIDER_NAMES = {**PROVIDERS, "selectel": "Selectel VDS", "timeweb": "Timeweb Cloud", "aeza": "Aeza",
                   "serverspace": "Serverspace"}
@@ -31,12 +33,12 @@ SCOUT_PROVIDERS = {"selectel", "timeweb", "aeza", "serverspace", "hetzner", "vul
 RESERVE_PROVIDERS = {"hetzner", "vultr", "civo", "gcp", "gcore", "oracle"}
 # Providers connected with a single API token (stored in Account.password).
 TOKEN_PROVIDERS = {"selectel", "timeweb", "aeza", "serverspace", "digitalocean", "hetzner", "vultr", "linode", "civo",
-                   "gcp", "upcloud", "gcore", "doprax", "oracle"}
+                   "gcp", "upcloud", "gcore", "doprax", "oracle", "cherry"}
 # Providers whose full subnet list is known up front from a geofeed (prefixes are CIDRs, chosen by mask).
-SUBNET_PROVIDERS = {"digitalocean", "hetzner", "vultr", "linode", "oracle"}
+SUBNET_PROVIDERS = {"digitalocean", "hetzner", "vultr", "linode", "oracle", "cherry"}
 # Providers that can put your SSH public key on a new server (Aeza's order API has no way to pass one).
 SSH_KEY_PROVIDERS = {"hostvds", "selectel", "timeweb", "serverspace", "digitalocean", "hetzner", "vultr",
-                     "linode", "civo", "gcp", "ovh", "upcloud", "gcore", "oracle"}
+                     "linode", "civo", "gcp", "ovh", "upcloud", "gcore", "oracle", "cherry"}
 
 _CLIENTS = {
     "selectel": lambda t: SelectelVDSClient(t, config.selectel_api_url),
@@ -52,6 +54,7 @@ _CLIENTS = {
     "upcloud": lambda t: UpCloudClient(t, config.upcloud_api_url),
     "gcore": lambda t: GcoreClient(t, config.gcore_api_url),
     "doprax": lambda t: DopraxClient(t, config.doprax_api_url),
+    "cherry": lambda t: CherryClient(t, config.cherry_api_url, config.cherry_prefixes_url),
     "oracle": lambda t: OracleClient(t, config.oracle_iaas_url, config.oracle_identity_url, config.oracle_ranges_url),
 }
 

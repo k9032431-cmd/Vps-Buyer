@@ -40,6 +40,9 @@ class Config:
     upcloud_api_url: str = os.getenv("UPCLOUD_API_URL", "https://api.upcloud.com/1.3")
     gcore_api_url: str = os.getenv("GCORE_API_URL", "https://api.gcore.com/cloud")
     doprax_api_url: str = os.getenv("DOPRAX_API_URL", "https://www.doprax.com")
+    cherry_api_url: str = os.getenv("CHERRY_API_URL", "https://api.cherryservers.com/v1")
+    cherry_prefixes_url: str = os.getenv("CHERRY_PREFIXES_URL",
+                                         "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{asn}")
     oracle_iaas_url: str = os.getenv("ORACLE_IAAS_URL", "https://iaas.{region}.oraclecloud.com")
     oracle_identity_url: str = os.getenv("ORACLE_IDENTITY_URL", "https://identity.{region}.oraclecloud.com")
     oracle_ranges_url: str = os.getenv("ORACLE_RANGES_URL", "https://docs.oracle.com/en-us/iaas/tools/public_ip_ranges.json")

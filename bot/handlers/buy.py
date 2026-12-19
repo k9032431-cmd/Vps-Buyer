@@ -1553,7 +1553,7 @@ async def cancel(cb: CallbackQuery):
 SCAN_SIZES = (5, 10, 20)
 SCAN_CURRENCY = {"selectel": "₽", "timeweb": "₽", "aeza": "€", "serverspace": "₽", "ovh": "€", "gcp": "$",
                  "digitalocean": "$", "linode": "$", "civo": "$", "hetzner": "€", "vultr": "$", "upcloud": "€", "gcore": "€",
-                 "doprax": "$", "oracle": "$"}
+                 "doprax": "$", "oracle": "$", "cherry": "€"}
 
 
 @router.callback_query(F.data == "buy:scan")
