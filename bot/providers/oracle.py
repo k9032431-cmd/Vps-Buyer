@@ -35,8 +35,18 @@ from .hostvds import make_password, password_script
 log = logging.getLogger(__name__)
 IAAS_URL = "https://iaas.{region}.oraclecloud.com"
 IDENTITY_URL = "https://identity.{region}.oraclecloud.com"
+LIMITS_URL = "https://limits.{region}.oci.oraclecloud.com"
 RANGES_URL = "https://docs.oracle.com/en-us/iaas/tools/public_ip_ranges.json"
 API = "/20160918"
+LIMITS_API = "/20190729"
+# compute limit (OCPUs, or instances for Micro) that each offered shape counts against
+SHAPE_LIMITS = {"VM.Standard.E2.1.Micro": re.compile(r"micro.*count$"),
+                "VM.Standard.A1.Flex": re.compile(r"^standard-a1-core-count$"),
+                "VM.Standard.E4.Flex": re.compile(r"^standard-e4-core-count$"),
+                "VM.Standard.E5.Flex": re.compile(r"^standard-e5-core-count$"),
+                "VM.Standard3.Flex": re.compile(r"^standard3-core-count$")}
+LIMIT_HELP = ("Oracle Console → Governance → Limits, Quotas and Usage (сервис Compute) → "
+              "Request a service limit increase")
 NAME = "vps-buyer"
 VCN_CIDR, SUBNET_CIDR = "10.77.0.0/16", "10.77.0.0/24"
 RANGES_TTL = 24 * 3600
@@ -170,12 +180,13 @@ class OracleClient:
     reserve_parallel = 1      # parallel creates race in Oracle's usage counter (409 Conflict)
 
     def __init__(self, secret: str, iaas_url: str = IAAS_URL, identity_url: str = IDENTITY_URL,
-                 ranges_url: str = RANGES_URL):
+                 ranges_url: str = RANGES_URL, limits_url: str = LIMITS_URL):
         self.creds = load_credentials(secret)
         self.tenancy = self.creds["tenancy"]
         self.home = self.creds["region"]
         self._key = serialization.load_pem_private_key(self.creds["key"].encode(), password=None)
         self.iaas_url, self.identity_url, self.ranges_url = iaas_url, identity_url, ranges_url
+        self.limits_url = limits_url
         self._session: aiohttp.ClientSession | None = None
         self._net: dict[str, str] = {}           # region → subnet id
         self._ads: dict[str, list[str]] = {}
@@ -191,8 +202,8 @@ class OracleClient:
 
     # ---------- requests ----------
     def _base(self, service: str, region: str | None) -> str:
-        tpl = self.iaas_url if service == "iaas" else self.identity_url
-        return tpl.format(region=region or self.home).rstrip("/") + API
+        tpl = {"iaas": self.iaas_url, "limits": self.limits_url}.get(service, self.identity_url)
+        return tpl.format(region=region or self.home).rstrip("/") + (LIMITS_API if service == "limits" else API)
 
     async def _request(self, method: str, path: str, json: dict | None = None, params: dict | None = None,
                        region: str | None = None, service: str = "iaas", full: bool = False):
@@ -234,8 +245,10 @@ class OracleClient:
         if status == 401 or code == "NotAuthenticated":
             return ProviderError(text + " — проверьте ключ, fingerprint и OCID", 401)
         if code in ("LimitExceeded", "QuotaExceeded") or "limit" in low and "exceed" in low:
-            if method == "POST" and path == "/instances":  # cores / instances: our deletions free it up
-                return ProviderError(text, 429)
+            if method == "POST" and path == "/instances":
+                # the shape's limit (often 0 on a trial account): waiting won't help — stop and say so
+                return ProviderError(f"{text} — лимит Oracle на этот шейп исчерпан. Выберите другой тариф или "
+                                     f"попросите поднять лимит: {LIMIT_HELP}", 412)
             return ProviderError(text if "limit" in low else text + " (limit)", 400)
         if "out of host capacity" in low or code == "InsufficientServiceCapacity":
             return ProviderError(text, 503)
@@ -293,18 +306,41 @@ class OracleClient:
         return self._ads[region]
 
     # ---------- shapes / images ----------
+    async def _shape_room(self, region: str) -> dict[str, int]:
+        """Shape → the account's limit for it (max over availability domains); shapes whose limit is unknown
+        are left out. Never fails: without the limits API every shape is offered."""
+        try:
+            values = await self._all("/limitValues", {"compartmentId": self.tenancy, "serviceName": "compute"},
+                                     region, service="limits")
+        except Exception as e:
+            log.warning("Oracle limits unavailable: %s", e)
+            return {}
+        room: dict[str, int] = {}
+        for shape, pattern in SHAPE_LIMITS.items():
+            vals = [int(v.get("value") or 0) for v in values if pattern.search(v.get("name", ""))]
+            if vals:
+                room[shape] = max(vals)
+        return room
+
     async def list_flavors(self, region: str) -> list[Flavor]:
         shapes = {s["shape"] for s in await self._all("/shapes", {"compartmentId": self.tenancy}, region)}
-        flavors = []
+        room = await self._shape_room(region)
+        flavors, blocked = [], []
         for shape, (p_cpu, p_gb, per_ocpu, sizes) in SHAPES.items():
             if shape not in shapes:
                 continue
             for ocpus, gb in sizes:
+                if shape in room and room[shape] < (1 if shape in FIXED else ocpus):
+                    blocked.append(shape)
+                    continue  # the account's limit for this shape is too small (0 on many trial accounts)
                 hourly = ocpus * p_cpu + gb * p_gb + BOOT_GB * BOOT_PRICE
                 note = " · Always Free" if shape in FIXED else " · ARM" if ".A1." in shape else ""
                 flavors.append(Flavor(_flavor_id(shape, ocpus, gb), shape.replace("VM.Standard.", "").replace(
                     "VM.", ""), ocpus * per_ocpu, gb * 1024, BOOT_GB,
                     f"≈${hourly * 730:.1f}/мес · ${hourly:.4f}/час{note}"))
+        if not flavors and blocked:
+            raise ProviderError("Oracle: у аккаунта лимит 0 на все подходящие шейпы в этом регионе "
+                                f"({', '.join(sorted(set(blocked)))}). Попросите поднять лимит: {LIMIT_HELP}", 403)
         return sorted(flavors, key=lambda f: self._hourly(f))
 
     @staticmethod

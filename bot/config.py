@@ -44,6 +44,7 @@ class Config:
     cherry_prefixes_url: str = os.getenv("CHERRY_PREFIXES_URL",
                                          "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{asn}")
     oracle_iaas_url: str = os.getenv("ORACLE_IAAS_URL", "https://iaas.{region}.oraclecloud.com")
+    oracle_limits_url: str = os.getenv("ORACLE_LIMITS_URL", "https://limits.{region}.oci.oraclecloud.com")
     oracle_identity_url: str = os.getenv("ORACLE_IDENTITY_URL", "https://identity.{region}.oraclecloud.com")
     oracle_ranges_url: str = os.getenv("ORACLE_RANGES_URL", "https://docs.oracle.com/en-us/iaas/tools/public_ip_ranges.json")
     # Safety limit: max servers created in a single purchase job (incl. deleted ones).

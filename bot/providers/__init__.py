@@ -55,7 +55,8 @@ _CLIENTS = {
     "gcore": lambda t: GcoreClient(t, config.gcore_api_url),
     "doprax": lambda t: DopraxClient(t, config.doprax_api_url),
     "cherry": lambda t: CherryClient(t, config.cherry_api_url, config.cherry_prefixes_url),
-    "oracle": lambda t: OracleClient(t, config.oracle_iaas_url, config.oracle_identity_url, config.oracle_ranges_url),
+    "oracle": lambda t: OracleClient(t, config.oracle_iaas_url, config.oracle_identity_url, config.oracle_ranges_url,
+                                       config.oracle_limits_url),
 }
 
 

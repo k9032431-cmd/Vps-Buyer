@@ -42,7 +42,7 @@ def fake_oci(public_ips):
           "subnets": {}, "rt": {"id": "rt1", "routeRules": []},
           "sl": {"id": "sl1", "ingressSecurityRules": [{"protocol": "6", "source": "0.0.0.0/0"}],
                  "egressSecurityRules": []},
-          "signed": 0, "ip_limit": None, "launch_ads": [], "conflicts": 2}
+          "signed": 0, "ip_limit": None, "launch_ads": [], "conflicts": 2, "launch_limit": False}
     a = web.Application()
 
     @web.middleware
@@ -73,6 +73,13 @@ def fake_oci(public_ips):
         return J({"code": code, "message": msg}, status)
 
     a.router.add_get("/ranges.json", lambda r: J(RANGES))
+    a.router.add_get("/{region}/limits/20190729/limitValues", lambda r: J([
+        {"name": "standard-e4-core-count", "scopeType": "AD", "availabilityDomain": "AD-1", "value": 0},
+        {"name": "standard-e4-core-count", "scopeType": "AD", "availabilityDomain": "AD-2", "value": 4},
+        {"name": "standard-e4-memory-count", "scopeType": "AD", "value": 64},
+        {"name": "standard-a1-core-count", "scopeType": "AD", "value": 0},
+        {"name": "vm-standard-e2-1-micro-count", "scopeType": "AD", "value": 2}]
+        if r.query["serviceName"] == "compute" and r.query["compartmentId"] == TEN else []))
     ID = "/{region}/id/20160918"
     IA = "/{region}/iaas/20160918"
     a.router.add_get(ID + "/tenancies/" + TEN, lambda r: J({"name": "mytenancy"}))
@@ -181,6 +188,8 @@ def fake_oci(public_ips):
     # --- instances ---
     async def launch(r):
         b = await r.json()
+        if st["launch_limit"]:
+            return err(400, "LimitExceeded", "The limit for this tenancy has been exceeded")
         if st["conflicts"] > 0:  # Oracle's usage counter race: gone after a retry or two
             st["conflicts"] -= 1
             return err(409, "Conflict", "Conflict while inserting the new tenancyUsageAggregatesEntity with "
@@ -261,7 +270,7 @@ async def scenario():
     srv = TestServer(app)
     await srv.start_server()
     base = str(srv.make_url("/"))
-    urls = (base + "{region}/iaas", base + "{region}/id", base + "ranges.json")
+    urls = (base + "{region}/iaas", base + "{region}/id", base + "ranges.json", base + "{region}/limits")
     secret = json.dumps(creds)
     assert type(make_client("oracle", "", secret, "")).__name__ == "OracleClient"
     try:
@@ -274,7 +283,8 @@ async def scenario():
             assert [p.prefix for p in pools] == ["92.5.0.0/17", "129.159.0.0/20"], pools  # no object storage
             flavors = await c.list_flavors("eu-frankfurt-1")
             ids = [f.id for f in flavors]
-            assert ids[0] == "VM.Standard.E2.1.Micro|1|1" and "VM.Standard.A1.Flex|1|6" in ids, ids
+            assert ids[0] == "VM.Standard.E2.1.Micro|1|1" and not any("A1" in i for i in ids), ids  # A1 limit is 0
+            assert "VM.Standard.E4.Flex|2|16" in ids
             assert not any(i.startswith("BM.") or i.startswith("VM.Standard.E5") for i in ids)
             e4 = next(f for f in flavors if f.id == "VM.Standard.E4.Flex|1|4")
             assert e4.vcpus == 2 and e4.ram_mb == 4096 and "/мес" in e4.price
@@ -320,6 +330,17 @@ async def scenario():
             assert e.status == 429 and "не лимит" in humanize(str(e)), (e.status, humanize(str(e)))
             assert not _ip_limit(e)
             # out of reserved IPs: a limit error the buyer recognises
+            # the shape's limit runs out at launch: stop at once with a clear message, release the IP
+            st["launch_limit"] = True
+            job = PurchaseJob("eu-frankfurt-1", e4, images[0].id, None, ["92.5.0.0/17"], 1, max_attempts=0,
+                              parallel=1, active_timeout=30, boot_volume_gb=10, port_parallel=3)
+            n_launch = len(st["launch_ads"])
+            await asyncio.wait_for(run_purchase(c, job, lambda j: ORIG_SLEEP(0)), 30)
+            assert job.error and "Request a service limit increase" in job.error and not job.kept, job.log
+            assert len(st["launch_ads"]) == n_launch  # not retried over and over
+            live_ips = [p for p in st["publicIps"] if p not in st["deleted_ips"]]
+            assert live_ips == [], live_ips
+            st["launch_limit"] = False
             st["ip_limit"] = 0
             try:
                 await c.create_port("eu-frankfurt-1", None, None)
