@@ -75,7 +75,10 @@ def fake_oci(public_ips):
     a.router.add_get("/ranges.json", lambda r: J(RANGES))
     a.router.add_get("/{region}/limits/20190729/limitValues", lambda r: J([
         {"name": "standard-e4-core-count", "scopeType": "AD", "availabilityDomain": "AD-1", "value": 0},
-        {"name": "standard-e4-core-count", "scopeType": "AD", "availabilityDomain": "AD-2", "value": 4},
+        {"name": "standard-e4-core-count", "scopeType": "AD", "availabilityDomain": "xx:EU-FRANKFURT-1-AD-2",
+         "value": 4},
+        {"name": "standard-e4-core-count", "scopeType": "AD", "availabilityDomain": "xx:EU-FRANKFURT-1-AD-3",
+         "value": 8},
         {"name": "standard-e4-memory-count", "scopeType": "AD", "value": 64},
         {"name": "standard-a1-core-count", "scopeType": "AD", "value": 0},
         {"name": "vm-standard-e2-1-micro-count", "scopeType": "AD", "value": 2}]
@@ -87,7 +90,8 @@ def fake_oci(public_ips):
         {"regionName": "eu-amsterdam-1", "status": "READY", "isHomeRegion": False},
         {"regionName": "eu-frankfurt-1", "status": "READY", "isHomeRegion": True}]))
     a.router.add_get(ID + "/availabilityDomains", lambda r: J([{"name": "xx:EU-FRANKFURT-1-AD-1"},
-                                                                {"name": "xx:EU-FRANKFURT-1-AD-2"}]))
+                                                                {"name": "xx:EU-FRANKFURT-1-AD-2"},
+                                                                {"name": "xx:EU-FRANKFURT-1-AD-3"}]))
 
     async def shapes(r):
         if not r.query.get("page"):
@@ -195,7 +199,7 @@ def fake_oci(public_ips):
             return err(409, "Conflict", "Conflict while inserting the new tenancyUsageAggregatesEntity with "
                                         f"tenancyId: {TEN}, limitName: standard-e4-core-count")
         st["launch_ads"].append(b["availabilityDomain"])
-        if b["availabilityDomain"].endswith("AD-1"):
+        if b["availabilityDomain"].endswith("AD-3"):
             return err(500, "InternalError", "Out of host capacity.")
         i = {"id": f"ocid1.instance.{next(n)}", "displayName": b["displayName"], "lifecycleState": "PROVISIONING",
              "compartmentId": TEN, "freeformTags": b.get("freeformTags", {}), "body": b, "polls": 0}
@@ -306,7 +310,9 @@ async def scenario():
             assert body["createVnicDetails"] == {"subnetId": "sub1", "assignPublicIp": False}
             assert body["shapeConfig"] == {"ocpus": 1.0, "memoryInGBs": 4.0}
             assert body["sourceDetails"]["bootVolumeSizeInGBs"] == 50
-            assert st["launch_ads"][-1].endswith("AD-2") and any(a.endswith("AD-1") for a in st["launch_ads"])
+            # AD-1 has a 0 limit for E4: never tried; AD-3 (most room) is full → AD-2
+            assert st["launch_ads"][-1].endswith("AD-2") and any(a.endswith("AD-3") for a in st["launch_ads"])
+            assert not any(a.endswith("AD-1") for a in st["launch_ads"]), st["launch_ads"]
             script = base64.b64decode(body["metadata"]["user_data"]).decode()
             assert "chpasswd" in script and "nft flush ruleset" in script and BOT in script
             assert BOT in body["metadata"]["ssh_authorized_keys"]
@@ -336,7 +342,8 @@ async def scenario():
                               parallel=1, active_timeout=30, boot_volume_gb=10, port_parallel=3)
             n_launch = len(st["launch_ads"])
             await asyncio.wait_for(run_purchase(c, job, lambda j: ORIG_SLEEP(0)), 30)
-            assert job.error and "Request a service limit increase" in job.error and not job.kept, job.log
+            assert job.error and "во всех зонах" in job.error and not job.kept, job.log
+            assert "standard-e4-core-count: AD-1=0, AD-2=4, AD-3=8" in job.error, job.error
             assert len(st["launch_ads"]) == n_launch  # not retried over and over
             live_ips = [p for p in st["publicIps"] if p not in st["deleted_ips"]]
             assert live_ips == [], live_ips

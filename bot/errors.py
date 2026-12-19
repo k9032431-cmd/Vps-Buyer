@@ -29,7 +29,7 @@ def _core(raw: str) -> str:
     m = re.search(r'"(?:message|reason|error|detail)"\s*:\s*"([^"]+)"', text)  # Linode: errors[].reason
     if m:
         text = m.group(1)
-    return re.sub(r"\s+", " ", text).strip(" .:{}\"")[:160]
+    return re.sub(r"\s+", " ", text).strip(" .:{}\"")[:300]
 
 
 def humanize(raw: str) -> str:

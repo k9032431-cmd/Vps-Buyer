@@ -191,6 +191,7 @@ class OracleClient:
         self._net: dict[str, str] = {}           # region → subnet id
         self._ads: dict[str, list[str]] = {}
         self._regions: list[str] | None = None
+        self._limits: dict[str, list[dict]] = {}
 
     async def __aenter__(self):
         self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
@@ -247,8 +248,7 @@ class OracleClient:
         if code in ("LimitExceeded", "QuotaExceeded") or "limit" in low and "exceed" in low:
             if method == "POST" and path == "/instances":
                 # the shape's limit (often 0 on a trial account): waiting won't help — stop and say so
-                return ProviderError(f"{text} — лимит Oracle на этот шейп исчерпан. Выберите другой тариф или "
-                                     f"попросите поднять лимит: {LIMIT_HELP}", 412)
+                return ProviderError(text, 412)
             return ProviderError(text if "limit" in low else text + " (limit)", 400)
         if "out of host capacity" in low or code == "InsufficientServiceCapacity":
             return ProviderError(text, 503)
@@ -306,20 +306,39 @@ class OracleClient:
         return self._ads[region]
 
     # ---------- shapes / images ----------
+    async def _limit_values(self, region: str) -> list[dict]:
+        """The account's compute limits in this region; [] when the limits API can't be read."""
+        if region not in self._limits:
+            try:
+                self._limits[region] = await self._all(
+                    "/limitValues", {"compartmentId": self.tenancy, "serviceName": "compute"}, region,
+                    service="limits")
+            except Exception as e:
+                log.warning("Oracle limits unavailable: %s", e)
+                return []
+        return self._limits[region]
+
+    async def _shape_limits(self, region: str, shape: str) -> tuple[str, dict[str, int]]:
+        """(limit name, {availability domain suffix like "AD-1" or "" for the region: value}) for a shape."""
+        pattern = SHAPE_LIMITS.get(shape)
+        found: dict[str, int] = {}
+        name = ""
+        for v in await self._limit_values(region) if pattern else []:
+            if pattern.search(v.get("name", "")):
+                name = v["name"]
+                ad = (v.get("availabilityDomain") or "").rsplit("-", 2)
+                key = "-".join(ad[-2:]) if v.get("scopeType") == "AD" and len(ad) >= 2 else ""
+                found[key] = max(found.get(key, 0), int(v.get("value") or 0))
+        return name, found
+
     async def _shape_room(self, region: str) -> dict[str, int]:
         """Shape → the account's limit for it (max over availability domains); shapes whose limit is unknown
         are left out. Never fails: without the limits API every shape is offered."""
-        try:
-            values = await self._all("/limitValues", {"compartmentId": self.tenancy, "serviceName": "compute"},
-                                     region, service="limits")
-        except Exception as e:
-            log.warning("Oracle limits unavailable: %s", e)
-            return {}
         room: dict[str, int] = {}
-        for shape, pattern in SHAPE_LIMITS.items():
-            vals = [int(v.get("value") or 0) for v in values if pattern.search(v.get("name", ""))]
-            if vals:
-                room[shape] = max(vals)
+        for shape in SHAPE_LIMITS:
+            _, found = await self._shape_limits(region, shape)
+            if found:
+                room[shape] = max(found.values())
         return room
 
     async def list_flavors(self, region: str) -> list[Flavor]:
@@ -453,17 +472,38 @@ class OracleClient:
         }
         if shape not in FIXED:
             body["shapeConfig"] = {"ocpus": float(ocpus), "memoryInGBs": float(gb)}
+        # limits are per availability domain (a trial account may have room in only one): try those first
+        need = 1 if shape in FIXED else int(ocpus)
+        limit_name, per_ad = await self._shape_limits(region, shape)
+
+        def room(ad: str) -> int | None:
+            key = "-".join(ad.rsplit("-", 2)[-2:])
+            return per_ad.get(key, per_ad.get(""))
+        ads = await self._availability_domains(region)
+        known_short = [ad for ad in ads if room(ad) is not None and room(ad) < need]
+        ads = sorted((ad for ad in ads if ad not in known_short), key=lambda ad: -(room(ad) or 0))
+        summary = (f"лимит {limit_name}: " + ", ".join(f"{'-'.join(ad.rsplit('-', 2)[-2:])}={room(ad)}"
+                                                       for ad in await self._availability_domains(region))
+                   if limit_name else "лимит шейпа в API не найден")
         last: ProviderError | None = None
-        for ad in await self._availability_domains(region):
+        limited: ProviderError | None = None
+        for ad in ads:
             try:
                 inst = await self._request("POST", "/instances", {**body, "availabilityDomain": ad}, region=region)
                 return Server(inst["id"], name, "BUILD", [], password, region=region)
             except ProviderError as e:
                 low = str(e).lower()
+                if e.status == 412:  # the shape's limit in this availability domain: try the next one
+                    limited = e
+                    continue
                 if e.status != 503 and "availability domain" not in low and not (
                         e.status in (400, 404) and "shape" in low):  # e.g. Micro only lives in one AD
                     raise
                 last = e  # out of capacity in this availability domain: try the next one
+        if limited or not ads:
+            raise ProviderError(f"Oracle POST /instances → 400 LimitExceeded: лимит на {shape} исчерпан во всех "
+                                f"зонах ({summary}; нужно {need}). Выберите другой тариф или попросите поднять "
+                                "лимит: Governance → Limits, Quotas and Usage", 412)
         raise ProviderError(f"{last or 'Oracle: нет мест'} — нет свободных мощностей, попробуйте позже", 429)
 
     async def _vnic(self, region: str, instance_id: str, compartment: str | None = None) -> dict | None:
