@@ -54,6 +54,15 @@ class IpPool:
     hits: int = 0                    # how many IPs from it this datacenter already handed out to us
 
 
+def real_ip(ip) -> bool:
+    """A usable public IPv4 — not a placeholder like "0.0.0.0" (Doprax shows it while a VM starts)."""
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+    except ValueError:
+        return False
+    return addr.version == 4 and addr.is_global
+
+
 def prefix24(ip: str) -> str:
     return ip.rsplit(".", 1)[0]
 

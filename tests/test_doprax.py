@@ -66,7 +66,7 @@ def make_app(ips):
         running = st["polls"][sid] > 1
         return ok({"service": {"service_id": sid, "name": vm["name"], "status": "running" if running else "provisioning",
                                "metadata": {"vm_code": vm["vm"]}},
-                   "access": {"username": "root", "public_ipv4": vm["ip"] if running else None}})
+                   "access": {"username": "root", "public_ipv4": vm["ip"] if running else "0.0.0.0"}})
     a.router.add_get("/api/v2/services/instances/{sid}/", one)
 
     async def ops(req):

@@ -21,7 +21,7 @@ import time
 
 import aiohttp
 
-from .base import OPEN_PORTS, Flavor, Image, IpPool, ProviderError, RegionStatus, Server
+from .base import OPEN_PORTS, Flavor, Image, IpPool, ProviderError, RegionStatus, Server, real_ip
 
 API_URL = "https://www.doprax.com"
 log = logging.getLogger(__name__)
@@ -240,7 +240,7 @@ class DopraxClient:
             self._vm_codes[sid] = vm_code
         status = str(svc.get("status") or "").lower()
         mapped = "ACTIVE" if status in ACTIVE else "ERROR" if status in DEAD else (status.upper() or "BUILD")
-        ip = access.get("public_ipv4") or svc.get("public_ipv4") or svc.get("ipv4")
+        ip = next((c for c in (access.get("public_ipv4"), svc.get("public_ipv4"), svc.get("ipv4")) if real_ip(c)), None)
         srv = Server(sid, svc.get("name") or "", mapped, [ip] if ip else [], self._passwords.get(sid))
         loc = svc.get("location")
         srv.region = (loc.get("name") if isinstance(loc, dict) else loc) or ""
