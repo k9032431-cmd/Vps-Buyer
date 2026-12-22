@@ -166,11 +166,15 @@ OPEN_PORTS = [
 ]
 
 
-def open_access_script(password_login: bool) -> str:
+# exists while the first-boot setup below is still running: the working check waits for it to go away
+SETUP_MARK = "/run/vps-buyer-setup"
+
+
+def open_access_script(password_login: bool, extra: list[str] | tuple = ()) -> str:
     """First-boot script: switch off the OS firewall (all ports reachable, see OPEN_PORTS) and, for password
     servers, make sure root can log in with a password — some images (DigitalOcean with SSH keys in the
     order, cloud-init's 50-cloud-init.conf…) turn password logins off. Runs after cloud-init is done."""
-    lines = ["#!/bin/bash", "(sleep 20", *OPEN_PORTS]
+    lines = ["#!/bin/bash", f"touch {SETUP_MARK}", "(sleep 20", *OPEN_PORTS, *extra]
     if password_login:
         lines += [
             "mkdir -p /etc/ssh/sshd_config.d",
@@ -180,5 +184,5 @@ def open_access_script(password_login: bool) -> str:
             "/etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null",
             "systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || service ssh restart 2>/dev/null",
         ]
-    lines.append(")&")
+    lines += [f"rm -f {SETUP_MARK}", ")&"]
     return "\n".join(lines)

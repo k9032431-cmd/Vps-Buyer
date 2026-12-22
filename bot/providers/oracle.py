@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from yarl import URL
 
-from .base import (Flavor, Image, IpPool, ProviderError, RegionStatus, Server, merge_scripts, open_access_script,
+from .base import (OPEN_PORTS, Flavor, Image, IpPool, ProviderError, RegionStatus, Server, merge_scripts, open_access_script,
                    ssh_key_script)
 from .hostvds import make_password, password_script
 
@@ -161,6 +161,15 @@ async def ip_ranges(url: str = RANGES_URL) -> dict[str, list[str]]:
 
 
 CONFLICT_RETRIES = 6
+# Oracle's Ubuntu images ship iptables-persistent with Oracle's own REJECT rules instead of ufw. Install ufw
+# like on any other Ubuntu (apt removes iptables-persistent and its rules with it), leave it switched off, and
+# clear the rules again afterwards. The working check waits for this to finish (see base.SETUP_MARK).
+UFW_SETUP = [
+    "command -v ufw >/dev/null 2>&1 || { export DEBIAN_FRONTEND=noninteractive; "
+    "apt-get -o DPkg::Lock::Timeout=300 -qq update; apt-get -o DPkg::Lock::Timeout=300 -y -qq install ufw; "
+    "} >/var/log/vps-buyer-ufw.log 2>&1",
+    *OPEN_PORTS,
+]
 
 
 def _usage_conflict(status: int, code: str, msg: str) -> bool:
@@ -459,7 +468,8 @@ class OracleClient:
         shape, ocpus, gb = flavor.id.split("|")
         password = None if ssh_key else make_password()
         keys = ([ssh_key] if ssh_key else []) + list(extra_keys or [])
-        script = merge_scripts(password_script(password) if password else open_access_script(False),
+        script = merge_scripts(password_script(password, extra=UFW_SETUP) if password
+                               else open_access_script(False, UFW_SETUP),
                                ssh_key_script(keys) if keys else None)
         body = {
             "compartmentId": self.tenancy, "displayName": name, "shape": shape,

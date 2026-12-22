@@ -315,6 +315,9 @@ async def scenario():
             assert not any(a.endswith("AD-1") for a in st["launch_ads"]), st["launch_ads"]
             script = base64.b64decode(body["metadata"]["user_data"]).decode()
             assert "chpasswd" in script and "nft flush ruleset" in script and BOT in script
+            # ufw installed like on a normal Ubuntu (Oracle ships iptables-persistent), check waits for setup
+            assert "install ufw" in script and "touch /run/vps-buyer-setup" in script
+            assert script.index("install ufw") < script.index("rm -f /run/vps-buyer-setup")
             assert BOT in body["metadata"]["ssh_authorized_keys"]
             # wrong IPs were released; the network lets everything in and routes to the internet
             assert len(st["deleted_ips"]) >= 2 and pid not in st["deleted_ips"]

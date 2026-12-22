@@ -31,6 +31,12 @@ def fetch_command(url: str) -> str:
             f".read().decode('utf-8','replace'))\") 2>/dev/null | head -c 200000")
 
 
+def wait_setup_command() -> str:
+    """Wait (up to 4 minutes) until the bot's first-boot setup has finished on the server, if it runs there."""
+    from .providers.base import SETUP_MARK
+    return f"for i in $(seq 1 120); do [ -e {SETUP_MARK} ] || break; sleep 2; done"
+
+
 def error_command(url: str) -> str:
     """Why the page did not open (curl's own message, e.g. "Could not resolve host")."""
     return (f"curl -sS -o /dev/null -w ' HTTP %{{http_code}}' --connect-timeout 8 -m 20 {shlex.quote(url)} 2>&1 "
@@ -55,6 +61,10 @@ async def check_server(ip: str, url: str, password: str | None = None, key_file:
                     client_keys=[key_file] if key_file else None, known_hosts=None,
                     connect_timeout=15, login_timeout=20, keepalive_interval=10) as conn:
                 body = ""
+                try:  # firewall cleared, packages in place: check the server as it will really be
+                    await asyncio.wait_for(conn.run(wait_setup_command(), check=False), 260)
+                except asyncio.TimeoutError:
+                    pass
                 for attempt in range(FETCH_TRIES):
                     res = await asyncio.wait_for(conn.run(fetch_command(url), check=False), 90)
                     body = _text(res.stdout)

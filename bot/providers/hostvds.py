@@ -42,13 +42,13 @@ def password_user_data(password: str, user: str = "root") -> str:
     return base64.b64encode(password_script(password, user).encode()).decode()
 
 
-def password_script(password: str, user: str = "root") -> str:
+def password_script(password: str, user: str = "root", extra: list[str] | tuple = ()) -> str:
     pw_hash = sha512_crypt.using(rounds=5000).hash(password)
     return "\n".join([
         "#!/bin/bash",
         f"( (sleep 15; printf %s {shlex.quote(f'{user}:{pw_hash}')} | chpasswd --encrypted) "
         f"&& passwd -u {shlex.quote(user)} ) &",
-        *open_access_script(True).splitlines()[1:],
+        *open_access_script(True, extra).splitlines()[1:],
     ])
 
 
