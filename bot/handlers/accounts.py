@@ -126,6 +126,15 @@ TOKEN_HELP = {
                "💡 Через Doprax бот покупает серверы ProVM, OVH, Vultr, DigitalOcean, Scaleway и Gcore — "
                "без отдельных аккаунтов у них. Оплата почасовая. Лимит — 10 серверов одновременно. "
                "Вход только по паролю; все порты бот открывает сам."),
+    "aws": ("1️⃣ Откройте console.aws.amazon.com → <b>IAM → Users → Create user</b> (любое имя).\n"
+            "2️⃣ Права: <b>Attach policies directly</b> → <b>AmazonEC2FullAccess</b>.\n"
+            "3️⃣ У пользователя: <b>Security credentials → Create access key</b> → «Third-party service» → "
+            "<b>Download .csv file</b>.\n"
+            "4️⃣ Отправьте сюда этот <b>.csv файл</b> (как документ) — или <code>AccessKeyID SecretAccessKey</code> "
+            "через пробел.\n\n"
+            "💡 Бот покажет все подсети EC2 в регионе (официальный список AWS), берёт сначала только "
+            "Elastic IP и создаёт сервер лишь на IP из ваших подсетей. Все порты он открывает сам. "
+            "Лимит по умолчанию — 5 Elastic IP на регион."),
     "cherry": ("1️⃣ Пополните баланс на portal.cherryservers.com (<b>Billing → Add funds</b>) — серверы "
                "почасовые и оплачиваются с баланса.\n"
                "2️⃣ В портале откройте раздел <b>API keys</b> (в настройках аккаунта) → создайте новый ключ.\n"
@@ -252,7 +261,7 @@ async def add_token(message: Message, state: FSMContext, bot: Bot):
         secret = message.text.strip()
     else:
         return await message.answer("⚠️ Отправьте ключ текстом" + (" или файлом" if
-                                    (await state.get_data()).get("provider") == "gcp" else "") + ".")
+                                    (await state.get_data()).get("provider") in ("gcp", "aws") else "") + ".")
     await _save(message, state, None, secret, "")
 
 

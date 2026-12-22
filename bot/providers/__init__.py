@@ -1,5 +1,6 @@
 from ..config import config
 from .aeza import AezaClient
+from .aws import AWSClient
 from .base import Flavor, Image, IpPool, ProviderError, RegionStatus, Server
 from .cherry import CherryClient
 from .civo import CivoClient
@@ -22,7 +23,7 @@ from .vultr import VultrClient
 PROVIDERS = {"hostvds": "HostVDS", "digitalocean": "DigitalOcean", "hetzner": "Hetzner", "vultr": "Vultr",
              "linode": "Linode", "civo": "Civo", "gcp": "Google Cloud", "ovh": "OVHcloud",
              "upcloud": "UpCloud", "gcore": "Gcore", "doprax": "Doprax", "oracle": "Oracle Cloud",
-             "cherry": "Cherry Servers"}
+             "cherry": "Cherry Servers", "aws": "AWS"}
 # Every provider the bot can still talk to — hidden ones stay so servers bought there can be deleted.
 PROVIDER_NAMES = {**PROVIDERS, "selectel": "Selectel VDS", "timeweb": "Timeweb Cloud", "aeza": "Aeza",
                   "serverspace": "Serverspace"}
@@ -30,15 +31,15 @@ PROVIDER_NAMES = {**PROVIDERS, "selectel": "Selectel VDS", "timeweb": "Timeweb C
 SCOUT_PROVIDERS = {"selectel", "timeweb", "aeza", "serverspace", "hetzner", "vultr", "civo", "gcp", "ovh", "upcloud",
                    "gcore", "doprax"}
 # Providers that reserve a standalone IP and build a server on it (fast, almost free IP hunting / scouting).
-RESERVE_PROVIDERS = {"hetzner", "vultr", "civo", "gcp", "gcore", "oracle"}
+RESERVE_PROVIDERS = {"hetzner", "vultr", "civo", "gcp", "gcore", "oracle", "aws"}
 # Providers connected with a single API token (stored in Account.password).
 TOKEN_PROVIDERS = {"selectel", "timeweb", "aeza", "serverspace", "digitalocean", "hetzner", "vultr", "linode", "civo",
-                   "gcp", "upcloud", "gcore", "doprax", "oracle", "cherry"}
+                   "gcp", "upcloud", "gcore", "doprax", "oracle", "cherry", "aws"}
 # Providers whose full subnet list is known up front from a geofeed (prefixes are CIDRs, chosen by mask).
-SUBNET_PROVIDERS = {"digitalocean", "hetzner", "vultr", "linode", "oracle", "cherry"}
+SUBNET_PROVIDERS = {"digitalocean", "hetzner", "vultr", "linode", "oracle", "cherry", "aws"}
 # Providers that can put your SSH public key on a new server (Aeza's order API has no way to pass one).
 SSH_KEY_PROVIDERS = {"hostvds", "selectel", "timeweb", "serverspace", "digitalocean", "hetzner", "vultr",
-                     "linode", "civo", "gcp", "ovh", "upcloud", "gcore", "oracle", "cherry"}
+                     "linode", "civo", "gcp", "ovh", "upcloud", "gcore", "oracle", "cherry", "aws"}
 
 _CLIENTS = {
     "selectel": lambda t: SelectelVDSClient(t, config.selectel_api_url),
@@ -54,6 +55,7 @@ _CLIENTS = {
     "upcloud": lambda t: UpCloudClient(t, config.upcloud_api_url),
     "gcore": lambda t: GcoreClient(t, config.gcore_api_url),
     "doprax": lambda t: DopraxClient(t, config.doprax_api_url),
+    "aws": lambda t: AWSClient(t, config.aws_ec2_url, config.aws_sts_url, config.aws_ranges_url),
     "cherry": lambda t: CherryClient(t, config.cherry_api_url, config.cherry_prefixes_url),
     "oracle": lambda t: OracleClient(t, config.oracle_iaas_url, config.oracle_identity_url, config.oracle_ranges_url,
                                        config.oracle_limits_url),

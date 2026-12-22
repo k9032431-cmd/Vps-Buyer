@@ -40,6 +40,9 @@ class Config:
     upcloud_api_url: str = os.getenv("UPCLOUD_API_URL", "https://api.upcloud.com/1.3")
     gcore_api_url: str = os.getenv("GCORE_API_URL", "https://api.gcore.com/cloud")
     doprax_api_url: str = os.getenv("DOPRAX_API_URL", "https://www.doprax.com")
+    aws_ec2_url: str = os.getenv("AWS_EC2_URL", "https://ec2.{region}.amazonaws.com")
+    aws_sts_url: str = os.getenv("AWS_STS_URL", "https://sts.amazonaws.com")
+    aws_ranges_url: str = os.getenv("AWS_RANGES_URL", "https://ip-ranges.amazonaws.com/ip-ranges.json")
     cherry_api_url: str = os.getenv("CHERRY_API_URL", "https://api.cherryservers.com/v1")
     cherry_prefixes_url: str = os.getenv("CHERRY_PREFIXES_URL",
                                          "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{asn}")
