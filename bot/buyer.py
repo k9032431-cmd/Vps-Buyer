@@ -363,7 +363,7 @@ async def _server_on_port(client, job: PurchaseJob, port_id: str, ip: str) -> No
                                              extra_keys=[job.bot_key[1]] if job.bot_key else None)
             break
         except BaseException as e:
-            busy = isinstance(e, ProviderError) and e.status == 429
+            busy = isinstance(e, ProviderError) and (e.status == 429 or _busy(e))  # rate or server limit
             if busy and attempt < SERVER_BUSY_RETRIES - 1 and not job.cancelled:
                 if attempt == 0:  # account limit: keep the good IP and wait for a free slot
                     line = (f"⏳ {_code(ip)} — лимит аккаунта, жду свободное место для сервера"
@@ -375,8 +375,11 @@ async def _server_on_port(client, job: PurchaseJob, port_id: str, ip: str) -> No
                 await asyncio.sleep(BUSY_WAIT)
                 continue
             await client.delete_port(job.region, port_id)
-            if busy:  # waited long enough: the account limit or the plan's stock is not freeing up
-                raise ProviderError(f"Провайдер так и не дал создать сервер: {e}", 400) from e
+            if busy:  # waited long enough: the account limit or the plan's stock is not freeing up — stop,
+                # or the same IP would be found, refused and released over and over
+                raise ProviderError("Провайдер не даёт создать сервер даже на найденном IP — скорее всего "
+                                    "лимит серверов аккаунта. Удалите лишние серверы у провайдера или "
+                                    f"попросите поднять лимит. Ответ провайдера: {e}", 412) from e
             raise
     state = await client.wait_active(job.region, srv.id, job.active_timeout)
     reason = f"не запустился ({state.status})"
