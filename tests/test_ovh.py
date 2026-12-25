@@ -24,14 +24,15 @@ def fake_ovh(port_ips, allow_ports=True, sg_quota=False):
         st["scope"] = b["auth"]["scope"]
         base = str(req.url.origin())
         cat = [{"type": t, "endpoints": [{"interface": "public", "region_id": r, "url": f"{base}/{r}/{t}"}
-                                         for r in ("GRA11", "WAW1")]} for t in ("compute", "network", "image")]
+                                         for r in ("GRA11", "WAW1", "EU-WEST-LZ-AMS-A")]} for t in ("compute", "network", "image")]
         return web.json_response({"token": {"expires_at": "2099-01-01T00:00:00Z", "catalog": cat}}, status=201,
                                  headers={"X-Subject-Token": "t"})
     a.router.add_post("/v3/auth/tokens", tokens)
 
     async def networks(req):
-        nets = [{"id": "ext", "name": "Ext-Net", "router:external": True}]
-        if req.query.get("name") and req.query["name"] != "Ext-Net":
+        name = "Ext-Net-LZ" if "-LZ-" in req.match_info["r"] else "Ext-Net"
+        nets = [{"id": "ext", "name": name, "router:external": True}, {"id": "priv", "name": "p"}]
+        if req.query.get("name") and req.query["name"] != name:
             nets = []
         return web.json_response({"networks": nets})
     a.router.add_get("/{r}/network/v2.0/networks", networks)
@@ -106,6 +107,8 @@ def fake_ovh(port_ips, allow_ports=True, sg_quota=False):
 async def scenario():
     assert "ovh" in PROVIDERS and ovh.city("GRA11") == ("FR", "Гравлин") and ovh.city("WAW1") == ("PL", "Варшава")
     assert ovh.city("EU-SOUTH-MIL") == ("IT", "Милан")
+    assert ovh.city("EU-WEST-LZ-AMS-A") == ("NL", "Амстердам (Local Zone)")
+    assert ovh.city("EU-CENTRAL-LZ-PRG-A") == ("CZ", "Прага (Local Zone)")
     app, st = fake_ovh(["51.75.1.1", "51.75.2.2", "57.129.7.7"])
     srv = TestServer(app)
     await srv.start_server()
@@ -113,13 +116,16 @@ async def scenario():
     try:
         assert type(make_client("ovh", "user-x", "pw", PROJECT)).__name__ == "OVHClient"
         async with ovh.OVHClient(url, "user-x", "pw", PROJECT) as c:
-            assert (await c.check()).startswith("OVH, регионы: GRA11, WAW1")
+            assert (await c.check()).startswith("OVH, регионы: EU-WEST-LZ-AMS-A, GRA11, WAW1")
             assert st["scope"] == {"project": {"id": PROJECT}}, "scoped by project id"
-            regs = {r.region: r for r in await c.region_statuses()}
+            order = await c.region_statuses()
+            assert order[0].region == "EU-WEST-LZ-AMS-A" and order[0].city == "Амстердам (Local Zone)", order
+            regs = {r.region: r for r in order}
             assert regs["GRA11"].available and regs["GRA11"].country == "FR" and regs["WAW1"].city == "Варшава"
             flavors = await c.list_flavors("GRA11")
             assert [f.name for f in flavors] == ["d2-2", "b2-7"], "windows and GPU flavors hidden"
-            assert flavors[0].price == "≈€6/мес"
+            assert flavors[0].price.startswith("≈€6/мес")
+            assert await c._public_net("EU-WEST-LZ-AMS-A") == "ext", "LZ public network found by router:external"
             assert await c.ip_pools("GRA11") == [], "no fake 0.0.x.# blocks"
 
             # subnets hidden: ports still go on Ext-Net → only the matching IP gets a server

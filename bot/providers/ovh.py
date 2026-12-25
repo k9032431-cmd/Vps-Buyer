@@ -21,6 +21,21 @@ CITIES = {
     "SYD": ("AU", "Сидней"), "AP-SOUTH-MUM": ("IN", "Мумбаи"), "US-EAST-VA": ("US", "Вирджиния"),
     "US-WEST-OR": ("US", "Орегон"),
 }
+# Local Zones: regions like EU-WEST-LZ-AMS-A — city code after "-LZ-"
+LZ_CITIES = {
+    "AMS": ("NL", "Амстердам"), "BRU": ("BE", "Брюссель"), "MAD": ("ES", "Мадрид"), "MRS": ("FR", "Марсель"),
+    "PRG": ("CZ", "Прага"), "VIE": ("AT", "Вена"), "ZRH": ("CH", "Цюрих"), "SOF": ("BG", "София"),
+    "STO": ("SE", "Стокгольм"), "DUB": ("IE", "Дублин"), "LUX": ("LU", "Люксембург"), "MIL": ("IT", "Милан"),
+    "LIS": ("PT", "Лиссабон"), "HEL": ("FI", "Хельсинки"), "CPH": ("DK", "Копенгаген"), "OSL": ("NO", "Осло"),
+    "ATH": ("GR", "Афины"), "BUC": ("RO", "Бухарест"), "BER": ("DE", "Берлин"), "MUC": ("DE", "Мюнхен"),
+    "WAW": ("PL", "Варшава"), "BUD": ("HU", "Будапешт"), "ZAG": ("HR", "Загреб"), "LJU": ("SI", "Любляна"),
+    "DAL": ("US", "Даллас"), "MIA": ("US", "Майами"), "ATL": ("US", "Атланта"), "CHI": ("US", "Чикаго"),
+    "DEN": ("US", "Денвер"), "LAX": ("US", "Лос-Анджелес"), "NYC": ("US", "Нью-Йорк"), "PHX": ("US", "Финикс"),
+    "SEA": ("US", "Сиэтл"), "BOS": ("US", "Бостон"),
+}
+# Local Zone flavors (OVH catalog, plan codes *.consumption.LZ.EU), € per hour; public IP billed apart
+LZ_PRICES = {"b3-8": 0.0512, "b3-16": 0.1023, "b3-32": 0.2046, "b3-64": 0.4092}
+LZ_IP_PRICE = 0.0027
 # small general-purpose flavors; approximate hourly price in € (OVH has no price API in OpenStack)
 PRICES = {"d2-2": 0.0088, "d2-4": 0.0168, "d2-8": 0.0326, "b2-7": 0.0681, "b2-15": 0.1361, "b3-8": 0.0834,
           "b3-16": 0.1668, "c2-7": 0.1012, "c3-4": 0.0473, "c3-8": 0.0945, "s1-2": 0.0083, "s1-4": 0.0149,
@@ -28,7 +43,15 @@ PRICES = {"d2-2": 0.0088, "d2-4": 0.0168, "d2-8": 0.0326, "b2-7": 0.0681, "b2-15
 SKIP = ("win-", "t1-", "t2-", "l4-", "l40s-", "a10-", "a100-", "h100-", "rtx", "i1-", "-flex")
 
 
+def is_lz(region: str) -> bool:
+    return "-LZ-" in region.upper()
+
+
 def city(region: str) -> tuple[str, str]:
+    if is_lz(region):
+        code = region.upper().split("-LZ-", 1)[1].split("-")[0]
+        country, name = LZ_CITIES.get(code, ("", code))
+        return country, f"{name} (Local Zone)"
     for prefix in sorted(CITIES, key=len, reverse=True):
         if region.upper().startswith(prefix):
             return CITIES[prefix]
@@ -64,29 +87,34 @@ class OVHClient(HostVDSClient):
         statuses = await asyncio.gather(*(self.region_status(r) for r in self.regions()))
         for st in statuses:
             st.country, st.city = city(st.region)
-        return list(statuses)
+        return sorted(statuses, key=lambda st: not is_lz(st.region))  # Local Zones first
 
     async def list_flavors(self, region: str) -> list[Flavor]:
         data = await self._request("GET", "compute", region, "/flavors/detail")
+        prices = {k: v + LZ_IP_PRICE for k, v in LZ_PRICES.items()} if is_lz(region) else PRICES
         flavors = []
         for f in data.get("flavors", []):
             name = f["name"]
             if any(s in name for s in SKIP) or not f.get("os-flavor-access:is_public", True):
                 continue
-            price = PRICES.get(name)
+            price = prices.get(name)
             flavors.append(Flavor(f["id"], name, f["vcpus"], f["ram"], f.get("disk", 0),
-                                  f"≈€{price * 730:.0f}/мес" if price else ""))
-        flavors.sort(key=lambda f: (PRICES.get(f.name, 99), f.vcpus, f.ram_mb))
+                                  f"≈€{price * 730:.0f}/мес · €{price:.4f}/час" if price else ""))
+        flavors.sort(key=lambda f: (prices.get(f.name, 99), f.vcpus, f.ram_mb))
         return flavors[:20]
 
     async def cheapest_plan(self, region: str) -> tuple[Flavor, float]:
         flavors = await self.list_flavors(region)
         if not flavors:
             raise ProviderError("В этой локации нет тарифов")
-        return flavors[0], PRICES.get(flavors[0].name, 0.01)  # per hour
+        prices = LZ_PRICES if is_lz(region) else PRICES
+        return flavors[0], prices.get(flavors[0].name, 0.01)  # per hour
 
     async def _public_net(self, region: str) -> str:
         nets = (await self._request("GET", "network", region, "/networks", params={"name": PUBLIC_NET}))["networks"]
+        if not nets:  # a Local Zone may name its public network differently: take the external one
+            nets = [n for n in (await self._request("GET", "network", region, "/networks"))["networks"]
+                    if n.get("router:external")]
         if not nets:
             raise ProviderError(f"OVH: сеть {PUBLIC_NET} не найдена в {region}")
         return nets[0]["id"]
