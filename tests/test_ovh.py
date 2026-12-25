@@ -73,7 +73,9 @@ def fake_ovh(port_ips, allow_ports=True, sg_quota=False):
         st["deleted_ports"].append(req.match_info["id"])
         return web.Response(status=204)
     a.router.add_delete("/{r}/network/v2.0/ports/{id}", del_port)
-    a.router.add_get("/{r}/compute/flavors/detail", lambda r: web.json_response({"flavors": [
+    a.router.add_get("/{r}/compute/flavors/detail", lambda r: web.json_response(
+        {"error": {"code": 401, "title": "Unauthorized"}}, status=401) if r.match_info["r"] == "EU-WEST-LZ-AMS-A"
+        and st.get("lz_401") else web.json_response({"flavors": [
         {"id": "f-b27", "name": "b2-7", "vcpus": 2, "ram": 7000, "disk": 50},
         {"id": "f-win", "name": "win-b2-7", "vcpus": 2, "ram": 7000, "disk": 50},
         {"id": "f-d22", "name": "d2-2", "vcpus": 1, "ram": 2000, "disk": 25},
@@ -120,6 +122,10 @@ async def scenario():
         async with ovh.OVHClient(url, "user-x", "pw", PROJECT) as c:
             assert (await c.check()).startswith("OVH, регионы: EU-WEST-LZ-AMS-A, GRA11, WAW1")
             assert st["scope"] == {"project": {"id": PROJECT}}, "scoped by project id"
+            st["lz_401"] = True
+            lz = {r.region: r for r in await c.region_statuses()}["EU-WEST-LZ-AMS-A"]
+            assert not lz.available and "нового пользователя" in lz.reason and "Амстердам" in lz.city, lz
+            st["lz_401"] = False
             order = await c.region_statuses()
             assert order[0].region == "EU-WEST-LZ-AMS-A" and order[0].city == "Амстердам (Local Zone)", order
             regs = {r.region: r for r in order}

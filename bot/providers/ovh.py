@@ -91,6 +91,9 @@ class OVHClient(HostVDSClient):
         statuses = await asyncio.gather(*(self.region_status(r) for r in self.regions()))
         for st in statuses:
             st.country, st.city = city(st.region)
+            if not st.available and "401" in st.reason:  # region switched on after this user was made
+                st.reason = ("OVH не пускает этого пользователя в регион (401) — создайте в панели нового "
+                             "пользователя OpenStack (Users & Roles) и подключите его заново")
         return sorted(statuses, key=lambda st: not is_lz(st.region))  # Local Zones first
 
     async def list_flavors(self, region: str) -> list[Flavor]:
