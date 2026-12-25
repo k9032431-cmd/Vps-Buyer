@@ -109,6 +109,8 @@ async def scenario():
     assert ovh.city("EU-SOUTH-MIL") == ("IT", "Милан")
     assert ovh.city("EU-WEST-LZ-AMS-A") == ("NL", "Амстердам (Local Zone)")
     assert ovh.city("EU-CENTRAL-LZ-PRG-A") == ("CZ", "Прага (Local Zone)")
+    assert ovh.city("EU-CENTRAL-LZ-BUH-A") == ("RO", "Бухарест (Local Zone)")
+    assert ovh.city("AP-SOUTH-LZ-AKL-A")[0] == "NZ" and ovh.city("AF-NORTH-LZ-RBA-A")[0] == "MA"
     app, st = fake_ovh(["51.75.1.1", "51.75.2.2", "57.129.7.7"])
     srv = TestServer(app)
     await srv.start_server()
